@@ -48,7 +48,9 @@
 
 /* Standalone links set in a line of text, each still a 44px target. */
 .acct .inline-link,
-.review__change .inline-link {
+.review__change .inline-link,
+.services__acts .inline-link,
+.lockers .inline-link {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
@@ -2127,9 +2129,26 @@ html:has(.editor[open]) {
   border: 0;
 }
 
-@media (min-width: 46rem) {
+/* Collect, door or locker: three across only where each keeps room for its
+   words, stacked where not, so the third is never left alone on a row. */
+.costep:has(> .ways) {
+  container-type: inline-size;
+}
+
+@container (min-width: 44rem) {
   .ways {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  /* A third of the step is too narrow for a name and a price side by side: the price goes under the name. */
+  .way__head {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    row-gap: 0.2rem;
+  }
+
+  .way__price {
+    grid-column: 2;
   }
 }
 
@@ -2169,8 +2188,9 @@ html:has(.editor[open]) {
   outline-offset: 3px;
 }
 
-/* Picked: the brand blue round it and a breath of blue in it, as the size chart marks a picked print. */
-.way[data-on] {
+/* Picked: the brand blue round it and a breath of blue in it, as the size chart marks a picked print. The chosen locker's card too. */
+.way[data-on],
+.locker {
   border-color: var(--blue);
   background: rgb(1 38 186 / 0.045);
   box-shadow:
@@ -2239,10 +2259,13 @@ html:has(.editor[open]) {
   gap: 1rem;
 }
 
+/* The hours stay on one line; in a narrow card the day wraps instead. */
 .way__hours b {
+  flex: none;
   font-weight: 600;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .deliver {
@@ -2372,6 +2395,115 @@ html:has(.editor[open]) {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem 1.25rem;
+}
+
+/* ---- The locker -------------------------------------------------------- */
+
+.lockers {
+  display: grid;
+  gap: 1rem;
+  max-width: 44rem;
+}
+
+/* Where the customer is: the quickest way on a phone, so it leads, full width there. */
+.lockers__near {
+  justify-self: stretch;
+  justify-content: center;
+}
+
+@media (min-width: 46rem) {
+  .lockers__near {
+    justify-self: start;
+  }
+}
+
+.lockers__find {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.lockers__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+}
+
+/* Busy: still pressable (pressing does nothing), drawn as resting. */
+.lockers__near[aria-disabled] {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.lockers__results {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.lockers__list {
+  display: grid;
+  gap: 0.55rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A locker found: a courier service's row, as a button that chooses it. */
+.lockers__item {
+  width: 100%;
+  font: inherit;
+  color: var(--ink);
+  text-align: left;
+}
+
+.lockers__item:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 3px;
+}
+
+/* The chosen locker: picked as a delivery card is (`.way[data-on]`, which it shares). */
+.locker {
+  display: grid;
+  gap: 0.35rem;
+  padding: 1rem 1.15rem;
+  border: 1px solid var(--blue);
+  border-radius: var(--radius-sm);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.locker p {
+  margin: 0;
+}
+
+.locker__name {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+}
+
+.locker__name:focus {
+  outline: none;
+}
+
+.locker__name:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.locker__name svg {
+  flex: none;
+  color: var(--blue);
+}
+
+.locker__where {
+  color: var(--ink);
+}
+
+.locker__soft {
+  color: var(--ink-soft);
 }
 
 /* ---- The order once more ----------------------------------------------- */

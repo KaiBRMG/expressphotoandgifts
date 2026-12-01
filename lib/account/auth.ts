@@ -51,10 +51,10 @@ export async function signIn(email: string, password: string): Promise<Customer 
   return { uid: checked.uid, email: checked.email };
 }
 
-/** What an order says about its customer, as an account keeps it. A gift sent to someone else is their address, not the customer's. */
-export const detailsFrom = (order: Pick<Order, "contact" | "fulfilment">): SavedDetails => ({
-  contact: order.contact,
-  address: order.fulfilment.method === "courier" && !order.fulfilment.recipient ? order.fulfilment.address : null,
+/** What an order says about its customer, as an account keeps it. A gift sent to someone else is their address, not the customer's, and a locker is no address. */
+export const detailsFrom = ({ contact, fulfilment: f }: Pick<Order, "contact" | "fulfilment">): SavedDetails => ({
+  contact,
+  address: f.method === "courier" && f.to !== "locker" && !f.recipient ? f.address : null,
 });
 
 /**

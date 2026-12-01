@@ -9,7 +9,7 @@ import { orderWhat } from "@/lib/catalog/purchase";
 import { maxFor, type Availability } from "@/lib/catalog/stock";
 import { framePrint, type FrameNeeds, type Needs } from "@/lib/catalog/checkout";
 import { cmLabel } from "@/lib/catalog/sizes";
-import { itemCount, productHref, rands, signedRands } from "@/lib/catalog/listing";
+import { itemCount, productHref, rands, sentence, signedRands } from "@/lib/catalog/listing";
 import { cart, useCart, useDealPrice, usePricedCart } from "./cartStore";
 import { ArrowRight, Cart as CartIcon, Close, Plus, Tag, Upload, YourPhoto } from "./icons";
 import { ProductImage } from "./ProductImage";
@@ -312,7 +312,7 @@ function Deals({ priced, onGo }: { priced: DealPriced; onGo: () => void }) {
       ) : null}
       {priced.nudges.map((n) => (
         <p key={`${n.campaign}/${n.rule}`} className="deals__nudge">
-          <strong>{/[.!?]$/.test(n.label) ? n.label : `${n.label}.`}</strong> {n.text}{" "}
+          <strong>{sentence(n.label)}</strong> {n.text}{" "}
           {n.href ? (
             <Link className="inline-link" href={n.href} onClick={onGo}>
               Find it

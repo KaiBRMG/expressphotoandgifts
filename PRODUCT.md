@@ -61,7 +61,7 @@ An actual local photo and gift shop selling online, not a faceless print-on-dema
 **Open / undecided — do not present as settled:**
 - Which of the catalogue's products, sizes, options and prices are final. The shop has supplied its catalogue as source data (`public/product_list.json`), but no price is stated anywhere on the site yet and none may be until the catalogue is wired in and confirmed.
 - Whether the bulk/corporate line launches, and what form it takes (quote request, tiered pricing, account). "Corporate Gifts" appears in the homepage's running band, as one of the things the shop makes; nothing more is promised.
-- Shipping: door delivery by The Courier Guy, priced live from TCG at checkout, to the buyer or straight to a gift's recipient. Locker and pickup-point delivery is not offered yet. The shop's box sizes and packed weights are still to be measured.
+- Shipping: door delivery by The Courier Guy, priced live from TCG at checkout, to the buyer or straight to a gift's recipient. Delivery to a Courier Guy locker is offered too (lockers only, never Pudo points or counters), for an order that fits one; The Courier Guy emails the customer how to collect it. The shop's box sizes and packed weights are still to be measured.
 - Image quality handling (minimum resolution, DPI warnings, crop preview) — a known hard problem for this product type, not yet specified.
 
 ## Brand Commitments

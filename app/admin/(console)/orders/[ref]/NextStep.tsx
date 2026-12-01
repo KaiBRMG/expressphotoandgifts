@@ -4,7 +4,7 @@ import { itemCount, photoCount, plural, rands } from "@/lib/catalog/listing";
 import { missedPayments } from "@/lib/admin/payments";
 import { quotedParcels, type Boxes } from "@/lib/checkout/boxes";
 import type { Direction } from "@/lib/checkout/courier";
-import { hasLeftShop, holdsWaybill, needsLookUp, orderPhotos, statusText, SWEEP_AFTER_DAYS, type Order, type OrderStage } from "@/lib/checkout/order";
+import { canDropOff, handoverOf, hasLeftShop, holdsWaybill, isDelivered, needsLookUp, orderPhotos, pricedForDropOff, statusText, SWEEP_AFTER_DAYS, type Order, type OrderStage } from "@/lib/checkout/order";
 import { unitsToReturn } from "@/lib/catalog/stock";
 import { dayText, estimateText } from "@/lib/checkout/tracking";
 import { Alert, ArrowRight, Check, Clock, External, Printer } from "@/app/site/icons";
@@ -56,20 +56,29 @@ export function nextStep(o: Order): Next {
   if (s?.state === "booked" && s.tracking) {
     const labels = `/admin/orders/${o.ref}/label?which=out&kind=`;
     if (!hasLeftShop(s.status)) {
-      return {
-        tone: "act",
-        title: "Label the parcel",
-        facts: [`Waybill ${s.tracking}`, s.options?.collectionDate ? `Collected from ${dayText(s.options.collectionDate)}` : "Collected on TCG's next round"],
-        acts: [
-          { href: `${labels}waybill`, label: "Print waybill", print: true },
-          { href: `${labels}stickers`, label: "Print stickers", print: true },
-        ],
-      };
+      const prints: Act[] = [
+        { href: `${labels}waybill`, label: "Print waybill", print: true },
+        { href: `${labels}stickers`, label: "Print stickers", print: true },
+      ];
+      if (s.handover === "dropoff") {
+        return {
+          tone: "act",
+          title: "Drop it at a locker",
+          facts: [
+            `Waybill ${s.tracking}`,
+            // TCG's docs don't say where the code is sent when its reply carries none: its booking names the shop as the sender.
+            s.dropOffPin ? `Drop-off code ${s.dropOffPin}` : "No drop-off code came with the booking: look for The Courier Guy’s message to the shop, or call them",
+            "Any Courier Guy locker. Sent once TCG has it",
+          ],
+          acts: prints,
+        };
+      }
+      return { tone: "act", title: "Label the parcel", facts: [`Waybill ${s.tracking}`, s.options?.collectionDate ? `Collected from ${dayText(s.options.collectionDate)}` : "Collected on TCG's next round"], acts: prints };
     }
-    if (s.status !== "delivered") {
+    if (!isDelivered(s.status)) {
       return { tone: "done", title: "With The Courier Guy", facts: [s.status ? statusText(s.status) : "On its way", ...(s.estimate ? [`Expected ${estimateText(s.estimate)}`] : [])], acts: [] };
     }
-    return { tone: "done", title: "Delivered", facts: s.checkedAt ? [`Confirmed ${at(s.checkedAt)}`] : ["Confirmed by TCG"], acts: [] };
+    return { tone: "done", title: s.status === "collected-from-locker" ? "Collected from the locker" : "Delivered", facts: s.checkedAt ? [`Confirmed ${at(s.checkedAt)}`] : ["Confirmed by TCG"], acts: [] };
   }
 
   const photos = orderPhotos(o);
@@ -95,10 +104,11 @@ export function nextStep(o: Order): Next {
     if (!o.packed) {
       return { tone: "act", title: "Enter the parcels", facts: ["The courier booking leaves this order out until they’re saved", ...failed], acts: [], task: { kind: "pack", saved: false } };
     }
+    const drop = handoverOf(o.packed) === "dropoff";
     return {
       tone: "wait",
-      title: "Ready for the courier",
-      facts: [plural(o.packed.parcels.length, "parcel", "parcels"), "Booked from the Dashboard, with the other orders that are ready", ...failed],
+      title: drop ? "Ready to drop at a locker" : "Ready for the courier",
+      facts: [plural(o.packed.parcels.length, "parcel", "parcels"), drop ? "Booked from the Dashboard, with the other drop-offs" : "Booked from the Dashboard, with the courier’s collection", ...failed],
       acts: [{ href: "/admin", label: "Book the courier", here: true }],
       task: { kind: "pack", saved: true },
     };
@@ -150,7 +160,15 @@ export function NextStep({ order: o, boxes }: { order: Order; boxes: Boxes }) {
       {n.task ? (
         <div className="onext__task">
           {n.task.kind === "pack" && f.method === "courier" ? (
-            <PackForm ref_={o.ref} parcels={o.packed?.parcels ?? quotedParcels(boxes, f.service)} boxes={boxes} saved={n.task.saved} />
+            <PackForm
+              ref_={o.ref}
+              parcels={o.packed?.parcels ?? quotedParcels(boxes, f.service)}
+              handover={o.packed ? handoverOf(o.packed) : canDropOff(f) ? "dropoff" : "collect"}
+              canDrop={canDropOff(f)}
+              pricedForDrop={pricedForDropOff(f)}
+              boxes={boxes}
+              saved={n.task.saved}
+            />
           ) : n.task.kind === "settle" ? (
             <SettleShipment ref_={o.ref} which={n.task.which} />
           ) : n.task.kind === "issues" ? (

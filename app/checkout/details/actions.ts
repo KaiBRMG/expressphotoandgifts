@@ -10,9 +10,9 @@ import { rands } from "@/lib/catalog/listing";
 import { clampQuantity } from "@/lib/catalog/purchase";
 import type { Availability } from "@/lib/catalog/stock";
 import { getProducts } from "@/lib/catalog/queries";
-import { packCart, quote } from "@/lib/checkout/courier";
+import { findLockers, fitsALocker, packCart, quote, quoteLocker, type LockerQuote } from "@/lib/checkout/courier";
 import { addressErrors, cleanAddress, hasErrors, readAddress } from "@/lib/checkout/details";
-import { readOrderInput, receiptPath, type Checkout, type Quote } from "@/lib/checkout/order";
+import { LOCKER_ID, readOrderInput, receiptPath, type Checkout, type LockerChoice, type Quote } from "@/lib/checkout/order";
 import { priceOrder, reportPaid, startAttempt } from "@/lib/checkout/orders";
 import { payfastReady, startPayment } from "@/lib/checkout/payfast";
 import { POLICIES_VERSION } from "@/lib/legal";
@@ -59,21 +59,83 @@ export async function checkCodeAction(raw: unknown): Promise<CodeResult> {
   return codeDeal(raw);
 }
 
-/** Courier services to an address, for the cart as it stands: its worth after the live deals (and the code's), for the cover, and the parcels it packs into. */
+/** The cart's lines the shop sells, from the catalogue. */
+async function knownLines(lines: { sku: string; quantity: number }[]) {
+  const products = await getProducts();
+  const bySku = new Map(products.flatMap((p) => p.variants.map((v) => [v.sku, { p, v }] as const)));
+  return lines.slice(0, 100).flatMap((l) => {
+    const found = bySku.get(String(l?.sku));
+    return found && found.v.price !== null ? [{ ...found, quantity: clampQuantity(Number(l.quantity)) }] : [];
+  });
+}
+
+/** The parcels the cart packs into. */
+const parcelsOf = (known: Awaited<ReturnType<typeof knownLines>>) => packCart(known.map((k) => ({ p: k.p, sku: k.v.sku, quantity: k.quantity })));
+
+/** A cart's lines as the browser sends them. */
+type CartLines = { sku: string; quantity: number }[];
+
+/** The parcels the cart's lines, as the browser sends them, pack into. */
+const cartParcels = async (lines: CartLines) => parcelsOf(await knownLines(lines));
+
+/** Courier services to an address, for the cart as it stands. */
 export async function quoteDelivery(rawAddress: unknown, lines: { sku: string; quantity: number }[], code?: unknown): Promise<Quote> {
   const address = readAddress(rawAddress);
   if (!address || hasErrors(addressErrors(address)) || !Array.isArray(lines)) return { ok: false, reason: "no-service" };
   if (!quoteAllowed(callerIp(await headers()) ?? "unknown")) return { ok: false, reason: "unavailable" };
-  const [products, shown] = await Promise.all([getProducts(), getLiveDeals()]);
-  const deals = await dealsWithCode(shown, code);
-  const bySku = new Map(products.flatMap((p) => p.variants.map((v) => [v.sku, { p, v }] as const)));
-  const known = lines.slice(0, 100).flatMap((l) => {
-    const found = bySku.get(String(l?.sku));
-    return found && found.v.price !== null ? [{ ...found, quantity: clampQuantity(Number(l.quantity)) }] : [];
-  });
+  // Its worth after the live deals (and the code's), for the cover.
+  const [known, deals] = await Promise.all([knownLines(lines), getLiveDeals().then((shown) => dealsWithCode(shown, code))]);
   const value = priceDeals(known.map((k) => ({ sku: k.v.sku, price: k.v.price!, quantity: k.quantity })), deals).total;
-  const parcels = await packCart(known.map((k) => ({ p: k.p, sku: k.v.sku, quantity: k.quantity })));
-  return quote(cleanAddress(address), value, parcels);
+  return quote(cleanAddress(address), value, await parcelsOf(known));
+}
+
+/**
+ * A delivery to a locker, for the cart as it stands: the locker's one
+ * service, or why there is none (`no-locker`: it isn't taking deliveries;
+ * `no-service`: the order doesn't fit it). Only the parcels count: a locker
+ * takes no declared value, so the goods' worth and deals don't.
+ */
+export type { LockerQuote };
+
+export async function quoteLockerDelivery(rawLocker: unknown, lines: CartLines): Promise<LockerQuote> {
+  if (typeof rawLocker !== "string" || !LOCKER_ID.test(rawLocker) || !Array.isArray(lines)) return { ok: false, reason: "no-locker" };
+  if (!quoteAllowed(callerIp(await headers()) ?? "unknown")) return { ok: false, reason: "unavailable" };
+  return quoteLocker(rawLocker, await cartParcels(lines));
+}
+
+/** Whether the cart packs into parcels a locker takes: false offers no locker at checkout, before the customer looks for one. */
+export async function lockerFitAction(lines: CartLines): Promise<boolean> {
+  return Array.isArray(lines) && fitsALocker(await cartParcels(lines));
+}
+
+/**
+ * Each search is a call to TCG with the shop's key: enough for a customer
+ * looking around a few places, too few for a script to map TCG's lockers
+ * through the shop's account.
+ */
+const lockerSearchAllowed = rateLimit(30, 10 * 60 * 1000);
+
+/**
+ * TCG's lockers near the customer (the browser's location, which goes
+ * nowhere but TCG's search) or matching what they typed, with a compartment
+ * the cart's parcels fit; null when TCG couldn't be asked, `too-many` when
+ * this address has searched as often as it may for now.
+ */
+export async function findLockersAction(raw: unknown, lines?: CartLines): Promise<LockerChoice[] | null | "too-many"> {
+  const q = raw as { lat?: unknown; lng?: unknown; search?: unknown } | null;
+  if (!lockerSearchAllowed(callerIp(await headers()) ?? "unknown")) return "too-many";
+  const { lat, lng } = q ?? {};
+  const search = typeof q?.search === "string" ? q.search.trim().slice(0, 60) : "";
+  // South Africa, roughly: TCG has no lockers elsewhere. About 100 m: enough to find the lockers near them, no more of where they are.
+  const query =
+    typeof lat === "number" && typeof lng === "number" && lat >= -35.5 && lat <= -21.5 && lng >= 16 && lng <= 33.5
+      ? { near: { lat: Math.round(lat * 1e3) / 1e3, lng: Math.round(lng * 1e3) / 1e3 } }
+      : search.length >= 2
+        ? { search }
+        : null;
+  if (!query) return [];
+  // Packed while TCG is asked for the lockers; a cart that can't be packed just leaves the list unfiltered.
+  return findLockers(query, Array.isArray(lines) && lines.length ? cartParcels(lines).catch(() => undefined) : undefined);
 }
 
 export type PlaceResult =

@@ -7,7 +7,7 @@ import { cartSavings } from "@/lib/catalog/campaigns";
 import { photoCount, rands, signedRands } from "@/lib/catalog/listing";
 import { wrapTotal } from "@/lib/catalog/wrap";
 import { addressLine, deliveryLabel, deliveryPrice } from "@/lib/checkout/details";
-import { fileCount, lineWhat, orderPhotos, reportedAt, type OrderLine } from "@/lib/checkout/order";
+import { fileCount, lineWhat, lockerWhere, orderPhotos, reportedAt, type OrderLine } from "@/lib/checkout/order";
 import { fittedUrl, THUMB } from "@/lib/checkout/photoUrls";
 import { orderForReceipt, reportPaid } from "@/lib/checkout/orders";
 import { refreshIfStale } from "@/lib/checkout/shipments";
@@ -161,15 +161,33 @@ export default async function DonePage({ searchParams }: PageProps<"/checkout/do
             <p className="receipt__address">
               {order.fulfilment.recipient ? order.fulfilment.recipient.name : `${order.contact.firstName} ${order.contact.lastName}`}
               <br />
-              {addressLine(order.fulfilment.address)}
-              <br />
-              {order.fulfilment.address.province}
-              {order.fulfilment.address.notes ? (
+              {order.fulfilment.to === "locker" ? (
                 <>
+                  Courier Guy locker: {order.fulfilment.locker.name}
                   <br />
-                  <span className="receipt__soft">{order.fulfilment.address.notes}</span>
+                  {lockerWhere(order.fulfilment.locker)}
+                  {order.fulfilment.locker.hours ? (
+                    <>
+                      <br />
+                      <span className="receipt__soft">Open {order.fulfilment.locker.hours}</span>
+                    </>
+                  ) : null}
+                  <br />
+                  <span className="receipt__soft">The Courier Guy emails how to collect it.</span>
                 </>
-              ) : null}
+              ) : (
+                <>
+                  {addressLine(order.fulfilment.address)}
+                  <br />
+                  {order.fulfilment.address.province}
+                  {order.fulfilment.address.notes ? (
+                    <>
+                      <br />
+                      <span className="receipt__soft">{order.fulfilment.address.notes}</span>
+                    </>
+                  ) : null}
+                </>
+              )}
             </p>
           )}
           <p className="receipt__soft">

@@ -7,7 +7,7 @@ import { codes } from "@/lib/campaignCodes";
 import { customerKey } from "@/lib/campaigns";
 import { addressLine, contactName } from "@/lib/checkout/details";
 import { orders } from "@/lib/checkout/orders";
-import { refundedOf, type Order } from "@/lib/checkout/order";
+import { destinationLine, destinationProvince, refundedOf, type Order } from "@/lib/checkout/order";
 import { allConsent, savedDetails, type Consent, type ConsentChange, type SavedDetails } from "@/lib/account/auth";
 import { auth, db } from "@/lib/firebase";
 import { isStaffEmail } from "@/lib/identity";
@@ -289,8 +289,8 @@ export const getCustomer = cache(async (key: string): Promise<CustomerDetail | n
     }
     const f = o.fulfilment;
     if (f.method !== "courier") continue;
-    const line = addressLine(f.address);
-    tallyInto(addresses, line.toLowerCase(), line, f.address.province, 1, 0);
+    const line = f.to === "locker" ? destinationLine(f) : addressLine(f.address);
+    tallyInto(addresses, line.toLowerCase(), line, destinationProvince(f) || null, 1, 0);
     if (f.recipient?.name) tallyInto(recipients, `${f.recipient.name}/${f.recipient.phone}`.toLowerCase(), f.recipient.name, f.recipient.phone || null, 1, 0);
   }
   const emailed = await emailsTo(all, emails);

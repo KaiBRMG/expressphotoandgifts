@@ -2,8 +2,9 @@ import "server-only";
 
 import { linesWhat, OPEN } from "@/lib/admin/orders";
 import { contactName } from "@/lib/checkout/details";
-import { DAY_MS, hasLeftShop, holdsWaybill, readyToBook, type Order } from "@/lib/checkout/order";
+import { DAY_MS, handoverOf, hasLeftShop, holdsWaybill, PASSING_TROUBLE, readyToBook, type Order } from "@/lib/checkout/order";
 import { orders } from "@/lib/checkout/orders";
+import { PROBLEMS } from "@/lib/checkout/shipments";
 import { shopDate, shopMidnight } from "@/lib/shopTime";
 
 /**
@@ -37,6 +38,8 @@ const OPEN_FIELDS = [
   "shipment.parcels",
   "shipment.at",
   "shipment.checkedAt",
+  "shipment.handover",
+  "shipment.dropOffPin",
 ];
 const FLAGGED_FIELDS = ["contact", "issues"];
 
@@ -52,11 +55,18 @@ type Look = { ref: string; name: string; text: string };
 /** A courier order packed and waiting for the next collection to be booked. */
 export type Waiting = { ref: string; name: string; what: string; parcels: number };
 
-/** An order booked with the courier, who hasn't collected it yet. `date`, `after` and `before` are the collection asked for; `late` when the courier is overdue. */
+/**
+ * An order booked with the courier that hasn't reached it yet: waiting to be
+ * collected, or (`dropoff`) for the shop to drop at a locker, with TCG's
+ * drop-off code when it gave one. `date`, `after` and `before` are the
+ * collection asked for; `late` when the courier is overdue.
+ */
 export type Awaiting = {
   ref: string;
   name: string;
   tracking: string;
+  dropoff: boolean;
+  pin: string | null;
   parcels: number;
   date: string | null;
   after: string | null;
@@ -71,11 +81,13 @@ export type Awaiting = {
 export type CourierDesk = {
   /** Courier orders paid and not yet marked ready to send. */
   making: number;
-  /** Packed with parcels saved: what the next booking takes. */
+  /** Packed with parcels saved, for the courier to collect: what the next collection takes. */
   ready: Waiting[];
+  /** Packed with parcels saved, for the shop to drop at a locker: what the next drop-off booking takes. */
+  drop: Waiting[];
   /** Marked ready to send with no parcels saved: left out of a booking until they are. */
   unpacked: { ref: string; name: string }[];
-  /** Booked and waiting for the courier, oldest booking first. */
+  /** Booked and not yet with the courier, collections by day first, then drop-offs. */
   booked: Awaiting[];
   /** Courier orders the courier collected today (moved to Sent), so a collection that happened shows. */
   collectedToday: number;
@@ -87,7 +99,7 @@ export type WorkQueue = {
   todo: number;
   /** The paid order still to make that has waited longest, with whether that is long enough to be late. */
   oldest: { ref: string; name: string; what: string; paidAt: string; late: boolean } | null;
-  /** Every flagged order, paid or not, in the words of its latest issue (a payment that didn't match, a courier's trouble, an oversell). */
+  /** Every flagged order, paid or not, in the words of its latest issue (a payment that didn't match, a courier's trouble, an oversell), then every waybill in a passing trouble (`PASSING_TROUBLE`) while it lasts. */
   look: Look[];
   /** Collection orders left in Ready past COLLECT_AFTER_DAYS, longest first. */
   collect: { ref: string; name: string; since: string }[];
@@ -95,15 +107,19 @@ export type WorkQueue = {
 };
 
 export async function workQueue(now = Date.now()): Promise<WorkQueue> {
-  const [open, flagged, sent] = await Promise.all([
+  const passing = [...PASSING_TROUBLE];
+  const [open, flagged, sent, ...stuck] = await Promise.all([
     orders().where("stage", "in", OPEN).select(...OPEN_FIELDS).get(),
     orders().where("flagged", "==", true).select(...FLAGGED_FIELDS).get(),
     orders().where("stagedAt.done", ">=", new Date(shopMidnight(now)).toISOString()).select("fulfilment.method").get(),
+    ...(["shipment", "returnShipment"] as const).map((field) =>
+      orders().where(`${field}.status`, "in", passing).select("contact", `${field}.status`, `${field}.tracking`).get().then((s) => ({ field, docs: s.docs })),
+    ),
   ]);
 
   const counts = { new: 0, making: 0, readyCollect: 0, readySend: 0 };
   const collect: WorkQueue["collect"] = [];
-  const courier: CourierDesk = { making: 0, ready: [], unpacked: [], booked: [], collectedToday: sent.docs.filter((d) => d.get("fulfilment.method") === "courier").length };
+  const courier: CourierDesk = { making: 0, ready: [], drop: [], unpacked: [], booked: [], collectedToday: sent.docs.filter((d) => d.get("fulfilment.method") === "courier").length };
   const today = shopDate(now);
   let first: { id: string; row: OpenRow } | null = null;
 
@@ -124,10 +140,25 @@ export async function workQueue(now = Date.now()): Promise<WorkQueue> {
         const name = contactName(o.contact!);
         if (w?.state === "booked" && w.tracking && !hasLeftShop(w.status)) {
           const { collectionDate: date = null, after = null, before = null } = w.options ?? {};
-          const late = date ? date < today : now - Date.parse(w.at!) >= COLLECT_LATE_HOURS * 3600_000;
-          courier.booked.push({ ref: d.id, name, tracking: w.tracking, parcels: w.parcels?.length ?? 1, date, after, before, late, status: w.status ?? null, checkedAt: w.checkedAt ?? null });
+          const dropoff = w.handover === "dropoff";
+          // A drop-off waits for the shop, not the courier: never the courier's lateness.
+          const late = !dropoff && (date ? date < today : now - Date.parse(w.at!) >= COLLECT_LATE_HOURS * 3600_000);
+          courier.booked.push({
+            ref: d.id,
+            name,
+            tracking: w.tracking,
+            dropoff,
+            pin: w.dropOffPin ?? null,
+            parcels: w.parcels?.length ?? 1,
+            date,
+            after,
+            before,
+            late,
+            status: w.status ?? null,
+            checkedAt: w.checkedAt ?? null,
+          });
         } else if (readyToBook(o)) {
-          courier.ready.push({ ref: d.id, name, what: linesWhat(o.lines ?? []), parcels: o.packed!.parcels.length });
+          courier[handoverOf(o.packed) === "dropoff" ? "drop" : "ready"].push({ ref: d.id, name, what: linesWhat(o.lines ?? []), parcels: o.packed!.parcels.length });
         } else if (!holdsWaybill(w) && !o.packed) {
           courier.unpacked.push({ ref: d.id, name });
         }
@@ -136,12 +167,22 @@ export async function workQueue(now = Date.now()): Promise<WorkQueue> {
   }
   collect.sort((a, b) => a.since.localeCompare(b.since));
   courier.ready.sort((a, b) => a.ref.localeCompare(b.ref));
-  courier.booked.sort((a, b) => (a.date ?? "").localeCompare(b.date ?? "") || a.ref.localeCompare(b.ref));
+  courier.drop.sort((a, b) => a.ref.localeCompare(b.ref));
+  courier.booked.sort((a, b) => Number(a.dropoff) - Number(b.dropoff) || (a.date ?? "").localeCompare(b.date ?? "") || a.ref.localeCompare(b.ref));
 
-  const look = flagged.docs.map((d) => {
+  const look: Look[] = flagged.docs.map((d) => {
     const o = d.data() as FlaggedRow;
     return { ref: d.id, name: contactName(o.contact!), text: o.issues?.at(-1)?.text ?? "Something on this order needs a look." };
   });
+  // A passing courier trouble, from the waybill's live status: never flagged, so it drops off once the courier moves the parcel on.
+  for (const { field, docs } of stuck) {
+    for (const d of docs) {
+      if (look.some((l) => l.ref === d.id)) continue;
+      const w = d.get(field) as { status: string; tracking?: string };
+      const text = `${field === "returnShipment" ? "The return: " : ""}${PROBLEMS[w.status]} Waybill ${w.tracking}; this clears once the courier moves it on.`;
+      look.push({ ref: d.id, name: contactName(d.get("contact")), text });
+    }
+  }
 
   const oldest = first && {
     ref: first.id,

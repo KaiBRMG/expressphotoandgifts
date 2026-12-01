@@ -14,7 +14,7 @@ import { campaignsUsed, countUse } from "@/lib/campaigns";
 import { dealsForOrder, readCode, redeemCode } from "@/lib/campaignCodes";
 import { db } from "@/lib/firebase";
 import { cleanAddress, cleanContact, cleanRecipient, addressErrors, contactErrors, hasErrors, LIMITS, recipientErrors } from "./details";
-import { fullCover, packCart, quote } from "./courier";
+import { fullCover, packCart, quote, quoteLocker } from "./courier";
 import { amountMatches, pfAmount } from "./payfast";
 import { liveAvailability, readStock, stockChanged, takeStock, unitsBySku } from "@/lib/stock";
 import {
@@ -167,7 +167,8 @@ export async function priceOrder(input: OrderInput, owner: Promise<string | null
 /**
  * Collection, free; or the courier service chosen, priced again for this
  * address, these goods and the parcels they pack into, insured to the full
- * value when the customer chose that.
+ * value when the customer chose that; or a locker's one service, priced
+ * again for the locker as TCG lists it now, which the order keeps.
  */
 async function priceFulfilment(
   f: FulfilmentInput,
@@ -176,10 +177,27 @@ async function priceFulfilment(
 ): Promise<{ ok: true; fulfilment: Order["fulfilment"]; delivery: number } | Extract<Priced, { ok: false }>> {
   if (f.method === "collect") return { ok: true, fulfilment: f, delivery: 0 };
 
-  const address = cleanAddress(f.address);
-  if (hasErrors(addressErrors(address))) return { ok: false, error: "The delivery address needs another look.", field: "address" };
   const recipient = f.recipient ? cleanRecipient(f.recipient) : null;
   if (recipient && hasErrors(recipientErrors(recipient))) return { ok: false, error: "The recipient’s details need another look.", field: "recipient" };
+
+  if (f.to === "locker") {
+    const parcels = await packCart(items);
+    const q = await quoteLocker(f.locker, parcels);
+    if (!q.ok) {
+      const error =
+        q.reason === "no-locker"
+          ? "That locker isn’t taking deliveries any more. Choose another."
+          : q.reason === "no-service"
+            ? "This order doesn’t fit that locker. Choose another, or have it delivered to your door."
+            : "We couldn’t get a delivery price just now. Try again, or collect from the shop.";
+      return { ok: false, error, field: "delivery" };
+    }
+    const { code, name, description, price } = q.option;
+    return { ok: true, fulfilment: { method: "courier", to: "locker", locker: q.locker, recipient, service: { code, name, description, price, cover: 0, parcels } }, delivery: price };
+  }
+
+  const address = cleanAddress(f.address);
+  if (hasErrors(addressErrors(address))) return { ok: false, error: "The delivery address needs another look.", field: "address" };
 
   const parcels = await packCart(items);
   const q = await quote(address, subtotal, parcels);
@@ -196,7 +214,9 @@ async function priceFulfilment(
   const priced = f.insure ? option.full ?? (option.cover >= fullCover(subtotal) ? option : null) : option;
   if (!priced) return { ok: false, error: "Insuring the full value isn’t offered for this delivery any more. Check the price, then pay.", field: "delivery" };
 
-  const service: Service = { code: option.code, name: option.name, description: option.description, price: priced.price, cover: priced.cover, parcels };
+  // Insured on another service when the option names one: door-to-door Economy, in place of a locker drop-off that takes no cover.
+  const code = ("code" in priced && priced.code) || option.code;
+  const service: Service = { code, name: option.name, description: option.description, price: priced.price, cover: priced.cover, parcels };
   return { ok: true, fulfilment: { method: "courier", address, recipient, service }, delivery: priced.price };
 }
 

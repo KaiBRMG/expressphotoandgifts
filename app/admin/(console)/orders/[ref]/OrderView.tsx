@@ -7,9 +7,9 @@ import { cartSavings } from "@/lib/catalog/campaigns";
 import { formatCode } from "@/lib/catalog/codes";
 import { rands, signedRands } from "@/lib/catalog/listing";
 import { wrapTotal } from "@/lib/catalog/wrap";
-import { addressLine, deliveryPrice } from "@/lib/checkout/details";
+import { deliveryPrice } from "@/lib/checkout/details";
 import { EMAIL_NAMES, type OrderEmail } from "@/lib/checkout/emails";
-import { COURIER_TROUBLE, fileCount, lineWhat, refundedOf, statusText, type NoticeRecord, type Order, type OrderStage } from "@/lib/checkout/order";
+import { COURIER_TROUBLE, fileCount, destinationLine, isDelivered, lineWhat, refundedOf, statusText, type NoticeRecord, type Order, type OrderStage } from "@/lib/checkout/order";
 import { ArrowLeft, ArrowRight, Mail, Phone, Printer } from "@/app/site/icons";
 import { at, short } from "../../../when";
 import { Courier } from "./Courier";
@@ -26,7 +26,7 @@ const stamp = (iso: string | undefined) => (iso ? short(new Date(iso)) : null);
 function trackSteps(o: Order): TrackStep[] {
   const stage = o.stage ?? "new";
   const collect = o.fulfilment.method === "collect";
-  const delivered = o.shipment?.state === "booked" && o.shipment.status === "delivered";
+  const delivered = o.shipment?.state === "booked" && isDelivered(o.shipment.status);
   if (stage === "cancelled") {
     return [
       { key: "new", label: "Paid", at: stamp(o.paidAt), state: "done" },
@@ -249,9 +249,9 @@ export function OrderView({ order: o, notices, boxes, specs, next }: { order: Or
                       <br />
                     </>
                   ) : null}
-                  {addressLine(f.address)}, {f.address.province}
+                  {destinationLine(f)}
                 </p>
-                {f.address.notes ? <p className="glance__note">{f.address.notes}</p> : null}
+                {f.to !== "locker" && f.address.notes ? <p className="glance__note">{f.address.notes}</p> : null}
                 <p className="glance__chips">
                   <span className="ochip">{f.service.name}</span>
                   {f.service.cover ? <span className="ochip">Insured {rands(f.service.cover)}</span> : null}

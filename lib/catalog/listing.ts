@@ -159,6 +159,9 @@ export function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/** Words ending as a sentence does: a full stop added where they end without one. */
+export const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
+
 /** "1 photo", "3 photos". */
 export function photoCount(n: number): string {
   return `${n} ${n === 1 ? "photo" : "photos"}`;

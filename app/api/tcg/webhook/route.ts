@@ -10,9 +10,11 @@ import { safeEqual } from "@/lib/secure";
  *
  * TCG signs nothing, so the key in the address is the only proof a call is
  * TCG's, and nothing in the body is believed: every event only says which
- * shipment to read again from TCG with the shop's key, and an address,
- * parcel-size or note event also flags the order for staff to check in TCG's
- * portal. Without TCG_WEBHOOK_SECRET set, nothing is accepted.
+ * shipment to read again from TCG with the shop's key, and an address or
+ * note event also flags the order for staff to check in TCG's portal. A
+ * parcel-size event flags nothing: TCG re-measures every parcel at its hub,
+ * and a charge above what the customer paid shows on the Courier page.
+ * Without TCG_WEBHOOK_SECRET set, nothing is accepted.
  */
 
 type Kind = "tracking" | "note" | "address" | "dimensions";
@@ -20,7 +22,6 @@ type Kind = "tracking" | "note" | "address" | "dimensions";
 /** What staff are asked to check, for the events that only a person can judge. */
 const FLAGS: Partial<Record<Kind, string>> = {
   address: "The Courier Guy reports a change to the delivery address. Check the waybill in TCG’s portal.",
-  dimensions: "The Courier Guy re-measured the parcel and may bill the account the difference. Check it in TCG’s portal.",
   note: "The Courier Guy added a note to the waybill. Read it in TCG’s portal.",
 };
 

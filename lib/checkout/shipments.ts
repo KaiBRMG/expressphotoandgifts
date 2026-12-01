@@ -14,6 +14,7 @@ import {
   courierReady,
   createShipment,
   findShipments,
+  NO_OPTIONS,
   priceWaybill,
   proofOfDelivery,
   trackShipment,
@@ -21,10 +22,35 @@ import {
   type BookingOptions,
   type Direction,
   type Extra,
+  type Place,
   type Priced,
 } from "./courier";
 import { orderEmails } from "./emails";
-import { COLLECTION_MAX, DAY_MS, ENDED, REF, FINAL_STATUSES, hasLeftShop, holdsWaybill, readyToBook, stageUpdate, needsLookUp, statusText, type Order, type OrderActionResult, type Shipment, type ShipmentOptions } from "./order";
+import {
+  canDropOff,
+  COLLECTION_MAX,
+  DAY_MS,
+  ENDED,
+  REF,
+  FINAL_STATUSES,
+  PASSING_TROUBLE,
+  HANDOVER_TEXT,
+  handoverOf,
+  hasLeftShop,
+  holdsWaybill,
+  isDelivered,
+  isEconomyCode,
+  pricedForDropOff,
+  readyToBook,
+  stageUpdate,
+  needsLookUp,
+  statusText,
+  type Handover,
+  type Order,
+  type OrderActionResult,
+  type Shipment,
+  type ShipmentOptions,
+} from "./order";
 import { changeOrder, getOrder, orders } from "./orders";
 
 /**
@@ -32,8 +58,10 @@ import { changeOrder, getOrder, orders } from "./orders";
  * customer (`shipment`) and, once that is delivered, a return of it to the
  * shop (`returnShipment`). Orders are packed and marked ready through the day
  * (`packOrder`, nothing sent to TCG); staff then book the courier once for
- * every order that is ready (`bookCollection`), one waybill each with one
- * collection window, and a return is booked on its own. The customer is
+ * every order that is ready (`bookCollection`), one waybill each: those the
+ * shop drops at a locker (the default, on TCG's cheaper locker rates) in one
+ * go, and those the courier collects with one collection window in another.
+ * A return is booked on its own. The customer is
  * emailed when the courier has collected, not at booking. The Courier Guy's
  * webhook and a daily check keep the status. TCG documents no idempotency
  * key and its webhooks carry no signature, so:
@@ -70,8 +98,8 @@ const FRESH_FOR_CHECK_MS = 6 * 60 * 60 * 1000;
 const COLLECT_WITHIN_DAYS = 30;
 
 
-/** Statuses the shop must act on, in its words. */
-const PROBLEMS: Record<string, string> = {
+/** Courier troubles in the shop's words. Each is flagged on the order, except the passing ones (`PASSING_TROUBLE`), which the dashboard shows only while they last. */
+export const PROBLEMS: Record<string, string> = {
   "collection-exception": "The courier had a problem collecting it.",
   "collection-failed-attempt": "The courier tried to collect it and couldn’t.",
   "delivery-exception": "The courier had a problem delivering it.",
@@ -97,6 +125,17 @@ const MINUTE = 60 * 1000;
 type CourierOrder = Order & { fulfilment: Extract<Order["fulfilment"], { method: "courier" }> };
 
 const isCourier = (o: Order): o is CourierOrder => o.fulfilment.method === "courier";
+
+/** The customer's end of the order's waybills: their door, or their locker. */
+const placeOf = (f: CourierOrder["fulfilment"]): Place => (f.to === "locker" ? { kind: "locker", id: f.locker.id } : { kind: "door", address: f.address });
+
+/** A waybill out that the shop drops at a locker. With one to a locker, TCG takes none of the account's extras on it. */
+const droppedOff = (o: CourierOrder, which: Direction) => which === "out" && handoverOf(o.packed) === "dropoff";
+
+const NO_DROP_OFF = "The customer paid for a faster or insured service, which a locker drop-off can’t give. Pack it for the courier to collect.";
+
+/** Reads how staff chose to hand a packed order to the courier. */
+const readHandover = (x: unknown): Handover | null => (x === "dropoff" || x === "collect" ? x : null);
 
 /** "TCG charged R146.28, R10.00 more than the customer paid", for the log. A return has nothing the customer paid to compare. */
 const chargeNote = (o: Order, b: Booked, which: Direction) => {
@@ -155,7 +194,9 @@ async function readOptions(raw: unknown, which: Direction, o: CourierOrder): Pro
   const ids = Array.isArray(x.extras) ? [...new Set(x.extras.filter((id): id is number => Number.isSafeInteger(id)))] : [];
   let extras: Extra[] = [];
   if (ids.length) {
-    const offered = await accountExtras(which, o.fulfilment.address);
+    const f = o.fulfilment;
+    if (f.to === "locker" || droppedOff(o, which)) return { error: "Extras can’t be added to a waybill through a locker." };
+    const offered = await accountExtras(which, f.address);
     if ("error" in offered) return { error: `The courier’s extras couldn’t be checked: ${offered.error}` };
     extras = offered.extras.filter((e) => ids.includes(e.id));
     if (extras.length !== ids.length) return { error: "An extra chosen isn’t offered on the account any more. Reload and choose again." };
@@ -177,9 +218,45 @@ const readCode = (x: unknown) => (typeof x === "string" && /^[\w -]{1,40}$/.test
 /** Why a return can't be booked yet, or nothing. */
 const returnProblem = (o: Order) => {
   const s = o.shipment;
-  if (s?.state !== "booked" || s.status !== "delivered") return "A return can be booked once the courier has delivered the order.";
+  if (s?.state !== "booked" || !isDelivered(s.status)) return "A return can be booked once the courier has delivered the order.";
   return null;
 };
+
+/** The services a waybill out is booked on, by where it goes and how the shop hands it over. Collected to a door, it goes on the customer's own service. */
+const FAMILY = { locker: { dropoff: /^L2L/, collect: /^D2L/ }, door: { dropoff: /^L2D/, collect: { test: isEconomyCode } } } as const;
+
+/** The parcels checkout priced, unchanged by packing. */
+const sameParcels = (a: Parameters<typeof priceWaybill>[0]["parcels"], b: Parameters<typeof priceWaybill>[0]["parcels"] | undefined) =>
+  !!b && a.length === b.length && a.every((p, i) => p.length === b[i].length && p.width === b[i].width && p.height === b[i].height && p.weight === b[i].weight);
+
+/**
+ * The service a waybill out is booked on: the one checkout priced, when it
+ * suits the route as handed over and the parcels are as priced (and always
+ * for a door order collected on a service the customer chose); otherwise
+ * TCG's cheapest for the route (the smallest locker compartment the parcels
+ * fit, or door-to-door Economy for a door order priced as a drop-off),
+ * priced now.
+ */
+async function outboundService(
+  o: CourierOrder,
+  handover: Handover,
+  parcels: Parameters<typeof priceWaybill>[0]["parcels"],
+  read: { options: BookingOptions; extras: Extra[] },
+): Promise<{ code: string; name: string } | { error: string }> {
+  const f = o.fulfilment;
+  if (handover === "dropoff" && !canDropOff(f)) return { error: NO_DROP_OFF };
+  const to = f.to === "locker" ? "locker" : "door";
+  const own = { code: f.service.code, name: f.service.name };
+  if (to === "door" && handover === "collect" && !pricedForDropOff(f)) return own;
+  // After a refused booking, always priced afresh: the same code would only be refused again.
+  if (o.shipment?.state !== "failed" && FAMILY[to][handover].test(f.service.code) && sameParcels(parcels, f.service.parcels)) return own;
+  const priced = await priceWaybill({ direction: "out", to: placeOf(f), handover, parcels, service: { code: "", cover: f.service.cover }, ...read });
+  if ("error" in priced) return priced;
+  const found = priced.services.find((x) => FAMILY[to][handover].test(x.code));
+  return found
+    ? { code: found.code, name: found.name }
+    : { error: `The Courier Guy has no service ${handover === "dropoff" ? "from a locker" : "collecting from the shop"} for these parcels. Pack it to go the other way.` };
+}
 
 // ─── Reading for the booking form ──────────────────────────────────────────────
 
@@ -187,7 +264,9 @@ const returnProblem = (o: Order) => {
 export async function extrasFor(ref: string, which: Direction): Promise<{ ok: true; extras: Extra[] } | { error: string }> {
   const o = await getOrder(ref);
   if (!o || !isCourier(o)) return { error: "This order isn’t sent by courier." };
-  return accountExtras(which, o.fulfilment.address);
+  const f = o.fulfilment;
+  if (f.to === "locker" || droppedOff(o, which)) return { ok: true, extras: [] };
+  return accountExtras(which, f.address);
 }
 
 /**
@@ -208,7 +287,8 @@ export async function previewWaybill(
   const parcels = chosen.map((p) => sized(boxes, p));
   const read = await readOptions(rawOptions, which, o);
   if ("error" in read) return read;
-  const priced = await priceWaybill({ direction: which, address: o.fulfilment.address, parcels, service: { code: "", cover: o.fulfilment.service.cover }, ...read });
+  const handover = which === "out" ? handoverOf(o.packed) : "collect";
+  const priced = await priceWaybill({ direction: which, to: placeOf(o.fulfilment), handover, parcels, service: { code: "", cover: o.fulfilment.service.cover }, ...read });
   if ("error" in priced) return priced;
   return { ok: true, services: priced.services, booked: which === "out" ? o.fulfilment.service.code : null, paid: which === "out" ? o.delivery : null };
 }
@@ -240,8 +320,18 @@ export async function bookShipment(ref: string, which: Direction, rawParcels: un
   const parcels = chosen.map((p) => sized(boxes, p));
   const read = await readOptions(rawOptions, which, before);
   if ("error" in read) return read;
-  const code = which === "out" ? before.fulfilment.service.code : readCode(rawCode);
-  if (!code) return { error: "Choose the service for the return." };
+  // Out: as the order was packed to go; a return comes back however the customer sends it.
+  const handover = which === "out" ? handoverOf(before.packed) : "collect";
+  let service: { code: string; name?: string };
+  if (which === "out") {
+    const chosen = await outboundService(before, handover, parcels, read);
+    if ("error" in chosen) return chosen;
+    service = chosen;
+  } else {
+    const code = readCode(rawCode);
+    if (!code) return { error: "Choose the service for the return." };
+    service = { code };
+  }
   const field = FIELD[which];
   const doc = orders().doc(ref);
 
@@ -250,6 +340,7 @@ export async function bookShipment(ref: string, which: Direction, rawParcels: un
     if (!o || !isCourier(o)) return { error: "This order isn’t sent by courier." };
     if (o.status !== "paid") return { error: "Only a paid order can be sent." };
     if (which === "out" && o.stage !== "ready") return { error: "Only an order marked ready to send can be booked." };
+    if (which === "out" && handoverOf(o.packed) !== handover) return { error: "How it goes to the courier changed meanwhile. Reload and book again." };
     if (which === "return" && returnProblem(o)) return { error: returnProblem(o)! };
     const w = waybillOf(o, which);
     if (w?.state === "booked") return { error: `This order already has a ${NAMED[which]}. Cancel it first to book another.` };
@@ -261,6 +352,7 @@ export async function bookShipment(ref: string, which: Direction, rawParcels: un
       by,
       parcels,
       options: keptOptions(read.options, read.extras),
+      ...(which === "out" ? { handover } : {}),
     };
     tx.update(doc, { [field]: shipment, updatedAt: shipment.at });
     return { o, shipment };
@@ -272,17 +364,18 @@ export async function bookShipment(ref: string, which: Direction, rawParcels: un
     ref,
     direction: which,
     contact: o.contact,
-    address: o.fulfilment.address,
+    to: placeOf(o.fulfilment),
+    handover,
     recipient: o.fulfilment.recipient ?? null,
-    service: { code, cover: o.fulfilment.service.cover },
+    service: { code: service.code, cover: o.fulfilment.service.cover },
     parcels,
     ...read,
     ...(which === "return" ? { returnOf: o.shipment?.short ?? o.shipment?.tracking } : {}),
   });
 
-  const what = `${which === "return" ? "a return" : "The Courier Guy"}${parcelsText(parcels)}`;
+  const what = `${which === "return" ? "a return" : "The Courier Guy"}${parcelsText(parcels)}${which === "out" ? ` ${HANDOVER_TEXT[handover]}` : ""}`;
   if (result.kind === "booked") {
-    const booked = bookedAs(shipment, result.shipment);
+    const booked = bookedAs(which === "out" ? { ...shipment, service: { code: service.code, name: service.name ?? service.code } } : shipment, result.shipment);
     await changeOrder(ref, by, () => ({
       update: { [field]: booked },
       log: `Booked ${what}, waybill ${booked.tracking}.${chargeNote(o, result.shipment, which)}`,
@@ -307,27 +400,31 @@ export async function bookShipment(ref: string, which: Direction, rawParcels: un
 // ─── Packing, and the day's collection ─────────────────────────────────────────
 
 /**
- * Saves the boxes and weights a courier order was packed into and marks it
- * ready to send: the step before the order is ready, so that when staff book
- * the courier everything it needs is already on the order. Nothing is asked
- * of TCG and nobody is emailed. Parcels can be changed while the order waits
- * in Ready, until a waybill stands.
+ * Saves the boxes and weights a courier order was packed into, and how it
+ * goes to the courier (dropped by the shop at a locker, or collected), and
+ * marks it ready to send: the step before the order is ready, so that when
+ * staff book the courier everything it needs is already on the order.
+ * Nothing is asked of TCG and nobody is emailed. Both can be changed while
+ * the order waits in Ready, until a waybill stands.
  */
-export async function packOrder(ref: string, rawParcels: unknown, by: string): Promise<OrderActionResult> {
+export async function packOrder(ref: string, rawParcels: unknown, rawHandover: unknown, by: string): Promise<OrderActionResult> {
   const chosen = readParcels(rawParcels);
   if (!chosen) return { error: "Each parcel needs a box and its packed weight." };
+  const handover = readHandover(rawHandover);
+  if (!handover) return { error: "Choose how it goes to the courier." };
   const boxes = await shippingBoxes();
   const parcels = chosen.map((p) => sized(boxes, p));
-  const text = parcels.map((p) => parcelText(boxes, p)).join("; ");
+  const text = `${parcels.map((p) => parcelText(boxes, p)).join("; ")}, ${HANDOVER_TEXT[handover]}`;
   return changeOrder(ref, by, (o) => {
     if (o.status !== "paid") return { error: "Only a paid order can be packed." };
     if (o.stage === "cancelled") return { error: "This order was cancelled and refunded, so there’s nothing to send." };
     if (!isCourier(o)) return { error: "Only an order sent by courier has parcels to pack." };
     if (o.stage === "done") return { error: "This order has already been sent." };
     if (holdsWaybill(o.shipment)) return { error: "It already has a waybill. Cancel that first to change the parcels." };
+    if (handover === "dropoff" && !canDropOff(o.fulfilment)) return { error: NO_DROP_OFF };
     const first = o.stage !== "ready";
     return {
-      update: { packed: { parcels, at: new Date().toISOString(), by }, ...(first ? stageUpdate("ready") : {}) },
+      update: { packed: { parcels, handover, at: new Date().toISOString(), by }, ...(first ? stageUpdate("ready") : {}) },
       log: first ? `Packed ${parcelsText(parcels).trim()}: ${text}. Marked ready to send.` : `Changed the parcels to ${text}.`,
     };
   });
@@ -344,30 +441,34 @@ const COLLECTION_BUDGET_MS = 20_000;
 /** What came of one order in a collection: made, refused (it can be tried again), not known (look it up on the order), or left for later. */
 export type CollectionLine = { ref: string; outcome: "booked" | "refused" | "unsure" | "left"; text?: string };
 
-/** Why an order the page listed can't be booked now, or null when it can. */
-const notBookable = (o: Order | null) => {
+/** Why an order the page listed can't be booked now in this booking (drop-offs or a collection), or null when it can. */
+const notBookable = (o: Order | null, mode: Handover) => {
   if (!o || !isCourier(o)) return "It isn’t a courier order.";
-  if (readyToBook(o)) return null;
+  if (readyToBook(o)) return handoverOf(o.packed) === mode ? null : `It’s packed ${HANDOVER_TEXT[handoverOf(o.packed)]} now.`;
   if (holdsWaybill(o.shipment)) return "It already has a waybill.";
   if (o.stage !== "ready") return "It isn’t marked ready to send any more.";
   return "Its parcels aren’t saved.";
 };
 
 /**
- * Books the courier for every order named, in one go: each gets its own
- * waybill (TCG makes one per delivery address), all with the same collection
- * day and hours so a single driver takes them in one visit, from the parcels
- * saved on the order. The orders are the ones staff saw and confirmed; each is
+ * Books every order named, in one go, from the parcels saved on each: each
+ * gets its own waybill (TCG makes one per delivery). `collect`: all with the
+ * same collection day and hours, so a single driver takes them in one
+ * visit. `dropoff`: no collection at all; the shop takes the parcels to any
+ * Courier Guy locker. The orders are the ones staff saw and confirmed; each is
  * read again and booked only if it is still ready, and held while its booking
  * runs, so a second press or a second person can't double any of them.
  * A few at a time, and never retried: an answer that isn't known is flagged
  * on its order for staff to look up.
  */
-export async function bookCollection(rawRefs: unknown, rawWindow: unknown, by: string): Promise<{ ok: true; lines: CollectionLine[] } | { error: string }> {
+export async function bookCollection(rawRefs: unknown, rawWindow: unknown, rawMode: unknown, by: string): Promise<{ ok: true; lines: CollectionLine[] } | { error: string }> {
   const refs = Array.isArray(rawRefs) ? [...new Set(rawRefs.filter((r): r is string => typeof r === "string" && REF.test(r)))] : [];
   if (!refs.length) return { error: "There are no orders to book." };
   if (refs.length > COLLECTION_MAX) return { error: `Book at most ${COLLECTION_MAX} orders at once. Book the rest after.` };
-  const window = readWindow(rawWindow);
+  const mode = readHandover(rawMode);
+  if (!mode) return { error: "Say whether these are drop-offs or a collection." };
+  // A drop-off has nobody to collect it: no day or hours.
+  const window = mode === "dropoff" ? NO_OPTIONS : readWindow(rawWindow);
   if ("error" in window) return window;
   if (!courierReady()) return { error: "The Courier Guy isn’t set up (TCG_API_KEY)." };
 
@@ -382,7 +483,7 @@ export async function bookCollection(rawRefs: unknown, rawWindow: unknown, by: s
           continue;
         }
         const o = await getOrder(ref);
-        const why = notBookable(o);
+        const why = notBookable(o, mode);
         if (why || !o?.packed) {
           lines.push({ ref, outcome: "left", text: why ?? "Its parcels aren’t saved." });
           continue;
@@ -504,7 +605,7 @@ export async function syncShipment(
     const ended = ENDED[tracked.status];
     const sent = which === "out" && changed && hasLeftShop(tracked.status) && o.stage !== "done" && o.stage !== "cancelled";
     collected = which === "out" && hasLeftShop(tracked.status) && !hasLeftShop(s.status) && !o.emails?.shipped?.ok;
-    const problem = changed ? PROBLEMS[tracked.status] : undefined;
+    const problem = changed && !PASSING_TROUBLE.has(tracked.status) ? PROBLEMS[tracked.status] : undefined;
     const label = which === "return" ? "Return" : "Courier";
     const issue = [opts.issue, problem && `${which === "return" ? "The return: " : ""}${problem} Waybill ${tracking}; see TCG’s portal for details.`].filter(Boolean).join(" ");
     return {

@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { cartSavings } from "@/lib/catalog/campaigns";
 import { cartUnits } from "@/lib/catalog/cart";
 import type { Needs } from "@/lib/catalog/checkout";
-import { rands, signedRands } from "@/lib/catalog/listing";
+import { rands, sentence, signedRands } from "@/lib/catalog/listing";
 import {
   addressErrors,
   contactErrors,
@@ -23,13 +23,13 @@ import {
   type Contact,
   type Recipient,
 } from "@/lib/checkout/details";
-import { MIN_PAYMENT, receiptPath, type DeliveryOption, type OrderInput, type Quote } from "@/lib/checkout/order";
+import { MIN_PAYMENT, mayGoViaLocker, receiptPath, type DeliveryOption, type LockerChoice, type OrderInput, type Quote } from "@/lib/checkout/order";
 import type { SavedDetails } from "@/lib/account/auth";
 import { POLICIES_VERSION, policyTitle, type PolicyPath } from "@/lib/legal";
 import { cart, useCart, usePricedCart } from "@/app/site/cartStore";
 import { GIFT_WRAP, wrapTotal } from "@/lib/catalog/wrap";
 import { HOURS, SHOP } from "@/app/site/data";
-import { Alert, ArrowRight, Parcel, Pin } from "@/app/site/icons";
+import { Alert, ArrowRight, Locker, Parcel, Pin } from "@/app/site/icons";
 import { track } from "@/app/site/track";
 import { signInForCheckout, signOutAction } from "@/app/account/actions";
 import { clearDraft, DRAFT_KEY, paidReceipt, rememberPaid, useDockHeight } from "../draft";
@@ -37,14 +37,26 @@ import { CheckoutHead } from "../Head";
 import { problems, progress, rowsFor, useHydrated } from "../model";
 import { orderLines } from "../order";
 import { usePhotos } from "../photoStore";
-import { placeOrder, quoteDelivery, reportPaidAction } from "./actions";
+import { lockerFitAction, placeOrder, quoteDelivery, quoteLockerDelivery, reportPaidAction, type LockerQuote } from "./actions";
+import { LockerPicker } from "./LockerPicker";
 import { CodeBox } from "./CodeBox";
 import { Field, inputProps, NewPasswordField } from "../Field";
 import { pay } from "./pay";
 import { Review } from "./Review";
 
-/** What this device remembers between visits (`DRAFT_KEY`): a convenience, never the order itself. */
-type Draft = { contact: Contact; address: Address; method: "collect" | "courier"; toSomeone: boolean; recipient: Recipient };
+/** How the order reaches the customer: collected, by courier to a door, or by courier to a Courier Guy locker. */
+type Method = "collect" | "courier" | "locker";
+
+/** What this device remembers between visits (`DRAFT_KEY`): a convenience, never the order itself. The locker is priced again from TCG's listing of it. */
+type Draft = { contact: Contact; address: Address; method: Method; toSomeone: boolean; recipient: Recipient; locker: LockerChoice | null };
+
+/** A remembered locker, if it is shaped like one. */
+const draftLocker = (x: unknown): LockerChoice | null => {
+  const l = x as Partial<LockerChoice> | null;
+  return l && typeof l.id === "string" && typeof l.name === "string" && typeof l.address === "string" && typeof l.city === "string"
+    ? { id: l.id, name: l.name, address: l.address, city: l.city, province: String(l.province ?? ""), hours: l.hours ?? null, directions: l.directions ?? null, distance: null, sizes: [] }
+    : null;
+};
 
 function readDraft(): Partial<Draft> {
   try {
@@ -66,7 +78,10 @@ const FIELD_ORDER = ["firstName", "lastName", "email", "password", "phone", "rec
 
 const CANCELLED = "Payment cancelled. Nothing was charged, and your order is just as you left it.";
 
-type QuoteState = { key: string; status: "loading" } | { key: string; status: "done"; quote: Quote };
+/** A price asked of the server for one key (the address or locker, and the cart): loading, or its answer. */
+type Asked<T> = { key: string; status: "loading" } | { key: string; status: "done"; quote: T };
+type QuoteState = Asked<Quote>;
+type LockerQuoteState = Asked<LockerQuote>;
 
 /**
  * Checkout's last step, on one page: who it's for, collection or courier, the
@@ -105,7 +120,9 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
     merge(EMPTY_CONTACT, draft.contact, initialAccount?.saved?.contact, initialAccount ? { email: initialAccount.email } : null),
   );
   const [address, setAddress] = useState<Address>(() => merge(EMPTY_ADDRESS, draft.address, initialAccount?.saved?.address));
-  const [method, setMethod] = useState<"collect" | "courier">(draft.method === "courier" && courier ? "courier" : "collect");
+  const [method, setMethod] = useState<Method>((draft.method === "courier" || draft.method === "locker") && courier ? draft.method : "collect");
+  const [locker, setLocker] = useState<LockerChoice | null>(() => draftLocker(draft.locker));
+  const [lockerQuoted, setLockerQuoted] = useState<LockerQuoteState | null>(null);
   const [toSomeone, setToSomeone] = useState(draft.toSomeone === true);
   const [recipient, setRecipient] = useState<Recipient>(() => merge(EMPTY_RECIPIENT, draft.recipient));
   const [service, setService] = useState<string | null>(null);
@@ -133,11 +150,11 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
   const [refused, setRefused] = useState<{ error: string; email: string; password: string } | null>(null);
   useEffect(() => {
     try {
-      window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ contact, address, method, toSomeone, recipient } satisfies Draft));
+      window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ contact, address, method, toSomeone, recipient, locker } satisfies Draft));
     } catch {
       // Private mode: the form still works for this visit.
     }
-  }, [contact, address, method, toSomeone, recipient]);
+  }, [contact, address, method, toSomeone, recipient, locker]);
 
   useEffect(() => {
     cart.checkPrices();
@@ -167,33 +184,72 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
   const addressDone = !hasErrors(aErrors);
   const makingAccount = saveAccount && !account;
 
+  // The cart as the server is asked about it, kept the same object while its SKUs and quantities are: a fresh price check doesn't ask again.
+  const cartKey = JSON.stringify(live.map((l) => [l.sku, l.quantity]));
+  const cartLines = useMemo(() => (JSON.parse(cartKey) as [string, number][]).map(([sku, quantity]) => ({ sku, quantity })), [cartKey]);
+
   // A courier price for the address as typed, once it is complete; asked again when the cart changes. The driver's note doesn't change the price.
-  const quoteKey = JSON.stringify([address.street, address.suburb, address.city, address.province, address.code, live.map((l) => [l.sku, l.quantity]), code?.code ?? null]);
+  const quoteKey = JSON.stringify([address.street, address.suburb, address.city, address.province, address.code, cartKey, code?.code ?? null]);
   useEffect(() => {
     if (method !== "courier" || !courier || !addressDone) return;
     if (quoted?.key === quoteKey) return;
     const timer = setTimeout(async () => {
       setQuoted({ key: quoteKey, status: "loading" });
-      const q = await quoteDelivery(address, live.map((l) => ({ sku: l.sku, quantity: l.quantity })), code?.code).catch(
+      const q = await quoteDelivery(address, cartLines, code?.code).catch(
         (): Quote => ({ ok: false, reason: "unavailable" }),
       );
       setQuoted((now) => (now?.key === quoteKey ? { key: quoteKey, status: "done", quote: q } : now));
     }, 600);
     return () => clearTimeout(timer);
-  }, [method, courier, addressDone, quoteKey, quoted?.key, address, live, code?.code]);
+  }, [method, courier, addressDone, quoteKey, quoted?.key, address, cartLines, code?.code]);
+
+  // Whether the cart fits a locker at all, asked once per cart: a locker is offered only for an order that fits one (the terms' "Delivery to a locker").
+  const [lockerFit, setLockerFit] = useState<{ key: string; fits: boolean } | null>(null);
+  useEffect(() => {
+    if (!courier || lockerFit?.key === cartKey) return;
+    let gone = false;
+    lockerFitAction(cartLines).then(
+      (fits) => !gone && setLockerFit({ key: cartKey, fits }),
+      () => undefined,
+    );
+    return () => {
+      gone = true;
+    };
+  }, [courier, cartKey, lockerFit?.key, cartLines]);
+  const tooBig = lockerFit?.key === cartKey && !lockerFit.fits;
+  const lockerWay = !courier
+    ? { off: true, price: "Soon", body: "Locker delivery isn’t open online yet. For now, collect from the shop." }
+    : tooBig
+      ? { off: true, price: "Too big", body: "This order is too big for a Courier Guy locker. It can go to the door, or be collected from the shop." }
+      : { off: false, price: null, body: "To a Courier Guy locker near you or them. The Courier Guy emails you how to collect it." };
+
+  // The locker's price once one is chosen; asked again when the cart changes. A code doesn't change it: a locker takes no declared value.
+  const lockerKey = JSON.stringify([locker?.id ?? null, cartKey]);
+  useEffect(() => {
+    if (method !== "locker" || !courier || !locker) return;
+    if (lockerQuoted?.key === lockerKey) return;
+    const timer = setTimeout(async () => {
+      setLockerQuoted({ key: lockerKey, status: "loading" });
+      const q = await quoteLockerDelivery(locker.id, cartLines).catch((): LockerQuote => ({ ok: false, reason: "unavailable" }));
+      setLockerQuoted((now) => (now?.key === lockerKey ? { key: lockerKey, status: "done", quote: q } : now));
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [method, courier, locker, lockerKey, lockerQuoted?.key, cartLines]);
 
   const current = quoted?.key === quoteKey ? quoted : null;
   const options: DeliveryOption[] = current?.status === "done" && current.quote.ok ? current.quote.options : [];
   const chosen = options.find((o) => o.code === service) ?? options[0] ?? null;
   // The full value insured only where it costs more than the free cover, and only when the customer ticks it.
   const insured = insure && chosen?.full ? chosen.full : null;
-  const delivery = method === "collect" ? 0 : chosen ? (insured ?? chosen).price : null;
+  const lockerCurrent = lockerQuoted?.key === lockerKey ? lockerQuoted : null;
+  const lockerOption = lockerCurrent?.status === "done" && lockerCurrent.quote.ok ? lockerCurrent.quote.option : null;
+  const delivery = method === "collect" ? 0 : method === "locker" ? (lockerOption?.price ?? null) : chosen ? (insured ?? chosen).price : null;
   // Gift wrapping is on top of the goods and their deals, per wrapped unit; the server charges it again from its own price.
   const wrapping = useMemo(() => wrapTotal(rows.map((r) => ({ quantity: r.line.quantity, ...(r.state.wrap ? { wrap: GIFT_WRAP } : {}) }))), [rows]);
   const shown = delivery === null ? null : priced.total + wrapping + delivery;
   // The server's total for exactly this order, once it has said it differs: what is shown and paid, until the order changes.
   const [checked, setChecked] = useState<{ key: string; total: number } | null>(null);
-  const orderKey = JSON.stringify([quoteKey, method, chosen?.code ?? null, insured !== null, wrapping]);
+  const orderKey = JSON.stringify([quoteKey, lockerKey, method, chosen?.code ?? null, insured !== null, wrapping]);
   const confirmed = checked?.key === orderKey && shown !== null && checked.total !== shown ? checked.total : null;
   const total = confirmed ?? shown;
 
@@ -205,6 +261,12 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
     else if (!current || current.status === "loading") blockers.push({ text: "Getting delivery prices…" });
     else if (!current.quote.ok) blockers.push({ text: "No delivery price for this address" });
   }
+  if (method === "locker") {
+    if (tooBig) blockers.push({ text: "This order is too big for a locker" });
+    else if (!locker) blockers.push({ text: "Choose a locker" });
+    else if (!lockerCurrent || lockerCurrent.status === "loading") blockers.push({ text: "Getting the locker’s price…" });
+    else if (!lockerCurrent.quote.ok) blockers.push({ text: "No delivery price for this locker" });
+  }
   if (total !== null && total < MIN_PAYMENT) blockers.push({ text: `Orders paid online start at ${rands(MIN_PAYMENT)}`, href: "/shop" });
   if (!payments) blockers.push({ text: "Online payment isn’t switched on yet" });
   if (!agreed) blockers.push({ text: "Tick to agree to our terms", href: "#co-agree" });
@@ -213,7 +275,7 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
   const touch = (field: string) => setTouched((t) => (t.has(field) ? t : new Set(t).add(field)));
   const cErr = (k: keyof Contact) => (show(k) ? cErrors[k] : undefined);
   const aErr = (k: keyof Address) => (show(k) ? aErrors[k] : undefined);
-  const sending = method === "courier" && toSomeone;
+  const sending = method !== "collect" && toSomeone;
   const rRaw = recipientErrors(recipient);
   const rErrors = sending ? { recipientName: rRaw.name, recipientPhone: rRaw.phone } : {};
   const rErr = (k: keyof typeof rErrors) => (show(k) ? rErrors[k] : undefined);
@@ -246,7 +308,9 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
       fulfilment:
         method === "courier" && chosen
           ? { method: "courier", address, recipient: sending ? recipient : null, service: chosen.code, insure: insured !== null }
-          : { method: "collect" },
+          : method === "locker" && locker
+            ? { method: "courier", to: "locker", locker: locker.id, recipient: sending ? recipient : null }
+            : { method: "collect" },
       lines: orderLines(rows, store.photos, store.bakes),
       shownTotal: total,
       code: code?.code ?? null,
@@ -264,16 +328,14 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
       setError(placed.error);
       if (placed.paid) setPaidAlready(true);
       // The code can't be used (used since, or its offer ended): off the order, and the total the customer sees is without it.
-      if (placed.field === "code") {
-        cart.removeCode();
-        setQuoted(null);
-      }
+      if (placed.field === "code") cart.removeCode();
       if (placed.field === "total") {
         if (placed.total !== undefined) setChecked({ key: orderKey, total: placed.total });
         cart.checkPrices(true);
-        setQuoted(null);
       }
-      if (placed.field === "delivery") setQuoted(null);
+      // Delivery is priced again: a code's deals count in a door's cover (never a locker's), and prices or the locker may have changed.
+      if (placed.field === "code" || placed.field === "total" || placed.field === "delivery") setQuoted(null);
+      if (placed.field === "total" || placed.field === "delivery") setLockerQuoted(null);
       // Stock ran short since the cart was filled: the cart opens on the lines, with the choice of what to do.
       if (placed.field === "stock" && placed.limits) cart.limit(placed.limits);
       if (placed.field === "recipient") document.getElementById("recipientName")?.focus();
@@ -317,6 +379,50 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
       </>
     );
   }
+
+  /** The gift's recipient, for door and locker alike: the courier has their name and mobile. */
+  const recipientFields = (
+    <>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={toSomeone}
+          onChange={(e) => {
+            setToSomeone(e.target.checked);
+            if (e.target.checked) requestAnimationFrame(() => document.getElementById("recipientName")?.focus());
+          }}
+        />
+        Send it straight to someone else
+      </label>
+      {toSomeone ? (
+        <div className="fields">
+          <Field id="recipientName" label="Their name" error={rErr("recipientName")}>
+            <input
+              {...inputProps("recipientName", rErr("recipientName"))}
+              autoComplete="off"
+              maxLength={LIMITS.name}
+              value={recipient.name}
+              onChange={(e) => setRecipient({ ...recipient, name: e.target.value })}
+              onBlur={() => touch("recipientName")}
+            />
+          </Field>
+          <Field id="recipientPhone" label="Their mobile" hint={method === "locker" ? "it goes on the parcel; The Courier Guy emails you how to collect it, for you to pass on" : "the courier SMSes them, so they’ll know a parcel is coming"} error={rErr("recipientPhone")}>
+            <input
+              {...inputProps("recipientPhone", rErr("recipientPhone"))}
+              type="tel"
+              inputMode="tel"
+              autoComplete="off"
+              placeholder="082 123 4567"
+              maxLength={20}
+              value={recipient.phone}
+              onChange={(e) => setRecipient({ ...recipient, phone: e.target.value })}
+              onBlur={() => touch("recipientPhone")}
+            />
+          </Field>
+        </div>
+      ) : null}
+    </>
+  );
 
   return (
     <>
@@ -493,48 +599,20 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
                     : "Courier delivery isn’t open online yet. For now, collect from the shop."}
                 </span>
               </label>
+              <label className="way" data-on={method === "locker" || undefined} data-off={lockerWay.off || undefined}>
+                <input type="radio" name="method" value="locker" disabled={lockerWay.off} checked={method === "locker"} onChange={() => setMethod("locker")} />
+                <span className="way__head">
+                  <Locker size={22} />
+                  <span className="way__name">A Courier Guy locker</span>
+                  <span className="way__price">{lockerWay.price ?? (method === "locker" && lockerOption ? rands(lockerOption.price) : "Priced by locker")}</span>
+                </span>
+                <span className="way__body">{lockerWay.body}</span>
+              </label>
             </fieldset>
 
             {method === "courier" ? (
               <div className="deliver">
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={toSomeone}
-                    onChange={(e) => {
-                      setToSomeone(e.target.checked);
-                      if (e.target.checked) requestAnimationFrame(() => document.getElementById("recipientName")?.focus());
-                    }}
-                  />
-                  Send it straight to someone else
-                </label>
-                {toSomeone ? (
-                  <div className="fields">
-                    <Field id="recipientName" label="Their name" error={rErr("recipientName")}>
-                      <input
-                        {...inputProps("recipientName", rErr("recipientName"))}
-                        autoComplete="off"
-                        maxLength={LIMITS.name}
-                        value={recipient.name}
-                        onChange={(e) => setRecipient({ ...recipient, name: e.target.value })}
-                        onBlur={() => touch("recipientName")}
-                      />
-                    </Field>
-                    <Field id="recipientPhone" label="Their mobile" hint="the courier SMSes them, so they’ll know a parcel is coming" error={rErr("recipientPhone")}>
-                      <input
-                        {...inputProps("recipientPhone", rErr("recipientPhone"))}
-                        type="tel"
-                        inputMode="tel"
-                        autoComplete="off"
-                        placeholder="082 123 4567"
-                        maxLength={20}
-                        value={recipient.phone}
-                        onChange={(e) => setRecipient({ ...recipient, phone: e.target.value })}
-                        onBlur={() => touch("recipientPhone")}
-                      />
-                    </Field>
-                  </div>
-                ) : null}
+                {recipientFields}
                 <div className="fields">
                   <Field id="street" label="Street address" wide error={aErr("street")}>
                     <input
@@ -612,6 +690,7 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
                   addressDone={addressDone}
                   state={current}
                   chosen={chosen}
+                  insured={insured}
                   onChoose={setService}
                   onRetry={() => setQuoted(null)}
                   onCollect={() => setMethod("collect")}
@@ -623,6 +702,35 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
                     Insure the full {rands(chosen.full.cover)} for {rands(chosen.full.price - chosen.price)} more
                   </label>
                 ) : null}
+              </div>
+            ) : null}
+
+            {method === "locker" ? (
+              <div className="deliver">
+                {tooBig ? (
+                  // Chosen on an earlier visit, before the cart grew past what a locker takes.
+                  <div className="services__none">
+                    <p>
+                      <Alert size={19} />
+                      This order is too big for a Courier Guy locker.
+                    </p>
+                    <p className="services__acts">
+                      <button type="button" className="inline-link" onClick={() => setMethod("courier")}>
+                        Deliver to the door instead
+                      </button>
+                      <button type="button" className="inline-link" onClick={() => setMethod("collect")}>
+                        Collect from the shop instead
+                      </button>
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    {/* Who it's for first, as for the door: then where. */}
+                    {recipientFields}
+                    <LockerPicker chosen={locker} onChoose={setLocker} lines={cartLines} onDoor={() => setMethod("courier")} />
+                    {locker ? <LockerPrice state={lockerCurrent} onRetry={() => setLockerQuoted(null)} onDoor={() => setMethod("courier")} sandbox={courierSandbox} /> : null}
+                  </>
+                )}
               </div>
             ) : null}
           </section>
@@ -682,7 +790,15 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
               </div>
             ) : null}
             <div>
-              <dt>{method === "collect" ? "Collect from the shop" : chosen ? `Delivery, ${chosen.name}${insured ? ", insured" : ""}` : "Delivery"}</dt>
+              <dt>
+                {method === "collect"
+                  ? "Collect from the shop"
+                  : method === "locker"
+                    ? `Delivery, ${lockerOption?.name ?? "to a locker"}`
+                    : chosen
+                      ? `Delivery, ${chosen.name}${insured ? ", insured" : ""}`
+                      : "Delivery"}
+              </dt>
               <dd>{delivery === null ? "—" : delivery === 0 ? "Free" : rands(delivery)}</dd>
             </div>
           </dl>
@@ -764,11 +880,28 @@ const Policy = ({ path }: { path: PolicyPath }) => (
   </Link>
 );
 
+/** When the courier's delivery times start, under every price it gives. */
+const TIMES_NOTE = "Times count from when your order leaves the shop, once it’s made.";
+
+/**
+ * What a service covers in transit, in the customer's words, as the terms
+ * have it ("Delivery to a locker"): a service the shop may send through a
+ * locker (`mayGoViaLocker`, as `canDropOff` decides) is told as having no cover,
+ * unless the full value is insured, which books it door to door.
+ */
+const coverText = (o: DeliveryOption, insured: DeliveryOption["full"]) =>
+  insured
+    ? `Insured for the full ${rands(insured.cover)}`
+    : mayGoViaLocker(o) || o.cover === 0
+      ? "No courier cover. We stay responsible for it until it’s delivered."
+      : `Courier cover up to ${rands(o.cover)}`;
+
 /** The courier's services for the address, as radio rows, or why there are none. */
 function Services({
   addressDone,
   state,
   chosen,
+  insured,
   onChoose,
   onRetry,
   onCollect,
@@ -777,6 +910,7 @@ function Services({
   addressDone: boolean;
   state: QuoteState | null;
   chosen: DeliveryOption | null;
+  insured: DeliveryOption["full"];
   onChoose: (code: string) => void;
   onRetry: () => void;
   onCollect: () => void;
@@ -819,7 +953,7 @@ function Services({
   return (
     <fieldset className="services">
       <legend className="pills__legend">Delivery option</legend>
-      <p className="services__note">Times count from when the courier collects it from the shop, once your order is made.</p>
+      <p className="services__note">{TIMES_NOTE}</p>
       {sandbox ? <p className="services__note">Courier sandbox mode enabled</p> : null}
       {state.quote.options.map((o) => (
         <label key={o.code} className="service" data-on={chosen?.code === o.code || undefined}>
@@ -827,11 +961,69 @@ function Services({
           <span className="service__name">
             {o.name}
             {o.description ? <span>{o.description}</span> : null}
+            <span>{coverText(o, chosen?.code === o.code ? insured : null)}</span>
           </span>
           <span className="service__price">{rands(o.price)}</span>
         </label>
       ))}
     </fieldset>
+  );
+}
+
+/** The chosen locker's price, or why there is none. */
+function LockerPrice({ state, onRetry, onDoor, sandbox }: { state: LockerQuoteState | null; onRetry: () => void; onDoor: () => void; sandbox: boolean }) {
+  if (!state || state.status === "loading") {
+    return (
+      <p className="services__wait" role="status">
+        <span className="services__spin" aria-hidden="true" />
+        Getting the locker’s price from The Courier Guy…
+      </p>
+    );
+  }
+  if (!state.quote.ok) {
+    const reason = state.quote.reason;
+    return (
+      <div className="services__none" role="alert">
+        <p>
+          <Alert size={19} />
+          {reason === "no-locker"
+            ? "That locker isn’t taking deliveries just now. Choose another."
+            : reason === "no-service"
+              ? "This order is too big for that locker. Choose another, or have it delivered to the door."
+              : reason === "not-set-up"
+                ? "Locker delivery isn’t open online yet."
+                : "We couldn’t reach The Courier Guy just now."}
+        </p>
+        <p className="services__acts">
+          {reason === "unavailable" ? (
+            <button type="button" className="inline-link" onClick={onRetry}>
+              Try again
+            </button>
+          ) : null}
+          <button type="button" className="inline-link" onClick={onDoor}>
+            Deliver to the door instead
+          </button>
+        </p>
+      </div>
+    );
+  }
+  const { price, description } = state.quote.option;
+  return (
+    <div className="services">
+      <p className="services__note">
+        To this locker: <strong>{rands(price)}</strong>
+      </p>
+      {/* TCG's own words for the service, which is where it tells the time, as on the door's services. */}
+      {description ? (
+        <p className="services__note">
+          {sentence(description)} {TIMES_NOTE}
+        </p>
+      ) : null}
+      <p className="services__note">
+        The Courier Guy emails you how to collect it. A locker parcel travels without courier cover, and we stay responsible for it until it’s in the locker.
+      </p>
+      {sandbox ? <p className="services__note">Courier sandbox mode enabled</p> : null}
+    </div>
   );
 }
 

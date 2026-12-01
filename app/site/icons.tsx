@@ -515,6 +515,16 @@ export function Box(props: IconProps) {
   );
 }
 
+/** A bank of parcel lockers: delivery to a Courier Guy locker. */
+export function Locker(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3.6" y="3.6" width="16.8" height="16.8" rx="1.6" {...stroke} />
+      <path d="M12 3.6v16.8M3.6 9.2H12M3.6 14.8H12M12 12h8.4M9.4 6.4v.6M9.4 12v.6M9.4 17.6v.6M14.6 8v.6M14.6 15.6v.6" {...stroke} />
+    </Svg>
+  );
+}
+
 /** Shelving with stock on it: the console's Stock page. */
 export function Shelves(props: IconProps) {
   return (

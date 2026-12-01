@@ -47,9 +47,11 @@ type Preview = { key: string; status: "loading" } | { key: string; status: "done
  * Books a waybill, out to the customer or a return back to the shop: the
  * boxes packed, when the courier may collect, and the account's paid extras.
  * TCG's price for exactly that is read as it changes, and compared with what
- * the customer paid for delivery, before anything is booked.
+ * the customer paid for delivery, before anything is booked. `fromLocker`: a
+ * return the customer drops at any Courier Guy locker, so nobody is
+ * collected from and TCG takes no extras.
  */
-export function WaybillForm({ ref_, which, parcels: first, boxes }: { ref_: string; which: Direction; parcels: Parcel[]; boxes: Boxes }) {
+export function WaybillForm({ ref_, which, parcels: first, boxes, fromLocker = false }: { ref_: string; which: Direction; parcels: Parcel[]; boxes: Boxes; fromLocker?: boolean }) {
   const { pending, error, run } = useOrderAction();
   const [parcels, setParcels] = useState<Parcel[]>(first);
   const [collectionDate, setDate] = useState("");
@@ -101,43 +103,53 @@ export function WaybillForm({ ref_, which, parcels: first, boxes }: { ref_: stri
         if (ready) run(() => bookShipmentAction(ref_, which, parcels, options, which === "return" ? (code ?? undefined) : undefined));
       }}
     >
-      {which === "return" ? <p className="hint">TCG collects from the delivery address and brings it back to the shop.</p> : null}
+      {which === "return" ? (
+        <p className="hint">
+          {fromLocker
+            ? "The order went to a locker, so the customer drops the return at any Courier Guy locker and TCG brings it to the shop. Give them the waybill number."
+            : "TCG collects from the delivery address and brings it back to the shop."}
+        </p>
+      ) : null}
 
       <ParcelFields parcels={parcels} onChange={setParcels} boxes={boxes} disabled={pending} />
 
-      <fieldset className="waybill__group">
-        <legend className="osec__sub">Collection</legend>
-        <div className="row">
-          <TextInput
-            type="date"
-            label="Collect from"
-            description="Blank: next round (same day before 15:00)"
-            min={limits.min}
-            max={limits.max}
-            value={collectionDate}
-            onChange={(e) => setDate(e.currentTarget.value)}
-          />
-          <Select label="Between" placeholder="Any time" data={TIMES} value={after} onChange={setAfter} clearable />
-          <Select label="And" placeholder="Any time" data={TIMES.filter((t) => !after || t > after)} value={before} onChange={setBefore} clearable />
-        </div>
-      </fieldset>
+      {fromLocker ? null : (
+        <>
+          <fieldset className="waybill__group">
+            <legend className="osec__sub">Collection</legend>
+            <div className="row">
+              <TextInput
+                type="date"
+                label="Collect from"
+                description="Blank: next round (same day before 15:00)"
+                min={limits.min}
+                max={limits.max}
+                value={collectionDate}
+                onChange={(e) => setDate(e.currentTarget.value)}
+              />
+              <Select label="Between" placeholder="Any time" data={TIMES} value={after} onChange={setAfter} clearable />
+              <Select label="And" placeholder="Any time" data={TIMES.filter((t) => !after || t > after)} value={before} onChange={setBefore} clearable />
+            </div>
+          </fieldset>
 
-      <fieldset className="waybill__group">
-        <legend className="osec__sub">Extras</legend>
-        {!extrasOpen ? (
-          <button type="button" className="admin-link osec__more" onClick={() => setExtrasOpen(true)}>
-            {chosen.length ? `${chosen.length} chosen. Change` : "Add an extra: Saturday delivery, after hours, a farm or hospital…"}
-          </button>
-        ) : !extras ? (
-          <p className="hint">Reading the account&rsquo;s extras…</p>
-        ) : "error" in extras ? (
-          <p className="admin-error" role="alert">
-            {extras.error}
-          </p>
-        ) : (
-          <Extras extras={extras} chosen={chosen} onChange={setChosen} />
-        )}
-      </fieldset>
+          <fieldset className="waybill__group">
+            <legend className="osec__sub">Extras</legend>
+            {!extrasOpen ? (
+              <button type="button" className="admin-link osec__more" onClick={() => setExtrasOpen(true)}>
+                {chosen.length ? `${chosen.length} chosen. Change` : "Add an extra: Saturday delivery, after hours, a farm or hospital…"}
+              </button>
+            ) : !extras ? (
+              <p className="hint">Reading the account&rsquo;s extras…</p>
+            ) : "error" in extras ? (
+              <p className="admin-error" role="alert">
+                {extras.error}
+              </p>
+            ) : (
+              <Extras extras={extras} chosen={chosen} onChange={setChosen} />
+            )}
+          </fieldset>
+        </>
+      )}
 
       <PriceLine which={which} preview={current} services={services} code={code} onChoose={setService} />
 
@@ -339,10 +351,10 @@ function PriceLine({
 }
 
 /** A return, once the order is delivered: opens the booking form for it. */
-export function BookReturn({ ref_, parcels, boxes }: { ref_: string; parcels: Parcel[]; boxes: Boxes }) {
+export function BookReturn({ ref_, parcels, boxes, fromLocker }: { ref_: string; parcels: Parcel[]; boxes: Boxes; fromLocker: boolean }) {
   const [open, setOpen] = useState(false);
   return open ? (
-    <WaybillForm ref_={ref_} which="return" parcels={parcels} boxes={boxes} />
+    <WaybillForm ref_={ref_} which="return" parcels={parcels} boxes={boxes} fromLocker={fromLocker} />
   ) : (
     <Button variant="default" size="sm" className="osec__more" onClick={() => setOpen(true)}>
       Book a return

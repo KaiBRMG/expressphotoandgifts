@@ -3,7 +3,7 @@ import type { Saving } from "@/lib/catalog/campaigns";
 import { orderWhat } from "@/lib/catalog/purchase";
 import type { Taken } from "@/lib/catalog/stock";
 import type { BoxId, Parcel, SizedParcel } from "./boxes";
-import { readAddress, readContact, readRecipient, type Address, type Contact, type Recipient } from "./details";
+import { addressLine, readAddress, readContact, readRecipient, type Address, type Contact, type Recipient } from "./details";
 
 /**
  * An order as the browser hands it over and as the shop keeps it in
@@ -37,10 +37,12 @@ export type Cover = { price: number; cover: number };
 
 /**
  * A courier service as offered at checkout: its price with the cover that
- * costs nothing (`FREE_COVER`), and when the order is worth more, the price
- * of insuring its full value (null when that costs no more, or isn't offered).
+ * costs nothing (`FREE_COVER`; none for a service through a locker), and
+ * when the order is worth more, the price of insuring its full value (null
+ * when that costs no more, or isn't offered), on another service when
+ * `full.code` names one (door-to-door Economy, for a locker drop-off).
  */
-export type DeliveryOption = { code: string; name: string; description: string | null; full: Cover | null } & Cover;
+export type DeliveryOption = { code: string; name: string; description: string | null; full: (Cover & { code?: string }) | null } & Cover;
 
 /** The courier's services to an address, or why there are none. */
 export type Quote = { ok: true; options: DeliveryOption[] } | { ok: false; reason: "not-set-up" | "no-service" | "unavailable" };
@@ -54,13 +56,98 @@ export type Quote = { ok: true; options: DeliveryOption[] } | { ok: false; reaso
  */
 export type Service = { code: string; name: string; description: string | null; price: number; cover?: number; parcels?: SizedParcel[]; box?: BoxId };
 
-/** Collect, or courier: as the browser chooses it, a service's code and whether to insure the full value. */
+/**
+ * The Courier Guy locker an order is delivered to, as TCG listed it when the
+ * order was priced (`findLockers` in `lib/checkout/courier.ts`): its id (`CG653`), and its
+ * name, address and hours as the customer chose it, kept so the order reads
+ * the same whatever TCG later changes.
+ */
+export type Locker = { id: string; name: string; address: string; city: string; province: string; hours: string | null; directions: string | null };
+
+/** A locker as the customer chooses it: the facts the order keeps, how far it is from them (km, when they gave their location), and its compartments ("V4-S"…). */
+export type LockerChoice = Locker & { distance: number | null; sizes: string[] };
+
+/** "162 Scott Street, Scottburgh": where a locker is. The town once, though TCG's address often ends with it already. */
+export const lockerWhere = (l: Pick<Locker, "address" | "city">) => {
+  const address = l.address.trim();
+  const city = l.city.trim();
+  const named = city && address.split(",").some((part) => part.trim().toLowerCase() === city.toLowerCase());
+  return [address, named ? "" : city].filter(Boolean).join(", ");
+};
+
+/** "Scottburgh Motors, 162 Scott Street, Scottburgh": a locker in one line. */
+export const lockerLine = (l: Pick<Locker, "name" | "address" | "city">) => [l.name, lockerWhere(l)].filter(Boolean).join(", ");
+
+/**
+ * Collect, or courier to a door or a locker: as the browser chooses it. A
+ * door delivery names its service's code and whether to insure the full
+ * value; a locker delivery names the locker (its id), and has one service,
+ * which the server picks.
+ */
 export type FulfilmentInput =
   | { method: "collect" }
-  | { method: "courier"; address: Address; recipient: Recipient | null; service: string; insure: boolean };
+  | { method: "courier"; to?: "door"; address: Address; recipient: Recipient | null; service: string; insure: boolean }
+  | { method: "courier"; to: "locker"; locker: string; recipient: Recipient | null };
 
-/** Collect, or courier with the service as priced. `recipient` is absent on orders from before it existed. */
-export type Fulfilment = { method: "collect" } | { method: "courier"; address: Address; recipient?: Recipient | null; service: Service };
+/** Sent by The Courier Guy, with the service as priced. `recipient` is absent on orders from before it existed. */
+type Sent = { method: "courier"; recipient?: Recipient | null; service: Service };
+
+/** To the customer's door. Orders from before lockers have no `to`. */
+export type DoorFulfilment = Sent & { to?: "door"; address: Address };
+
+/** To a Courier Guy locker, where the recipient collects it with TCG's PIN. Never insured: TCG's lockers take no declared value. */
+export type LockerFulfilment = Sent & { to: "locker"; locker: Locker };
+
+/** Collect, or courier to a door or a locker. */
+export type Fulfilment = { method: "collect" } | DoorFulfilment | LockerFulfilment;
+
+/** Where a courier order goes, in one line: the door's address and province, or the locker with its id. Every view and record of it uses this. */
+export const destinationLine = (f: DoorFulfilment | LockerFulfilment) =>
+  f.to === "locker" ? `${lockerLine(f.locker)} (Courier Guy locker ${f.locker.id})` : `${addressLine(f.address)}, ${f.address.province}`;
+
+/** The province a courier order goes to: the door's, or the locker's as TCG names it. */
+export const destinationProvince = (f: DoorFulfilment | LockerFulfilment) => (f.to === "locker" ? f.locker.province : f.address.province);
+
+/**
+ * The order's value declared to the courier at no charge (cents): TCG charged
+ * no insurance up to R1,000 when this was written. Only a starting point:
+ * every price shown comes from TCG's own quote at the value declared.
+ */
+export const FREE_COVER = 100_000;
+
+/**
+ * How a parcel reaches The Courier Guy: the shop drops it at any of its
+ * lockers (`dropoff`, the default, on TCG's cheaper locker rates), or TCG's
+ * driver collects it from the shop (`collect`).
+ */
+export type Handover = "dropoff" | "collect";
+
+/**
+ * Whether the shop may drop an order off at a locker rather than have it
+ * collected: always for a locker delivery; for a door delivery only on an
+ * Economy service with no more than the free cover declared, since TCG's
+ * locker-to-door service is Economy and takes no declared value, so the
+ * customer would lose a faster service or the insurance they paid for.
+ */
+export const canDropOff = (f: Fulfilment) => f.method === "courier" && (f.to === "locker" || mayGoViaLocker(f.service));
+
+/** Whether a door service may travel through a locker, without courier cover: Economy with no more than the free cover declared. Checkout tells the customer so (`coverText`). */
+export const mayGoViaLocker = (s: { code: string; cover?: number }) => (isDropOffCode(s.code) || isEconomyCode(s.code)) && (s.cover ?? 0) <= FREE_COVER;
+
+/** How a packed order goes to the courier: packs saved before drop-offs were collected. */
+export const handoverOf = (p: Pick<Packed, "handover"> | undefined): Handover => p?.handover ?? "collect";
+
+/** How a packed order goes to the courier, in the staff's log and views: "Packed …, to drop at a locker". */
+export const HANDOVER_TEXT: Record<Handover, string> = { dropoff: "to drop at a locker", collect: "for the courier to collect" };
+
+/** TCG's Economy road services, door to door (ECO, ECOR, ECORR). */
+export const isEconomyCode = (code: string) => /^ECO/.test(code);
+
+/** TCG's services from a locker (locker-to-door, locker-to-locker): priced on the shop dropping the parcel off. */
+export const isDropOffCode = (code: string) => /^L2[DL]/.test(code);
+
+/** Whether the order's delivery was priced on the shop dropping it at a locker, so a collection costs the shop more than the customer paid. */
+export const pricedForDropOff = (f: Fulfilment) => f.method === "courier" && isDropOffCode(f.service.code);
 
 export type OrderInput = {
   ref: string;
@@ -251,8 +338,8 @@ export type Order = {
   payfastCheck?: { at: string; by: string; pfPaymentId: string; status: string; amount: number | null; bankMessage: string } | { at: string; by: string; pfPaymentId: string; error: string };
 };
 
-/** The boxes and weights an order was packed into, and who saved them, when. */
-export type Packed = { parcels: SizedParcel[]; at: string; by: string };
+/** The boxes and weights an order was packed into, how it goes to the courier, and who saved them, when. */
+export type Packed = { parcels: SizedParcel[]; at: string; by: string; handover?: Handover };
 
 /**
  * The Courier Guy's waybill for an order. `booking` while the request is with
@@ -281,8 +368,12 @@ export type Shipment = {
   tracking?: string;
   /** TCG's short reference for it, which a return names. */
   short?: string;
-  /** For a return: the service it was booked on. An outbound waybill is booked on the order's. */
+  /** The service it was booked on: for a return, the one staff chose; outbound, the order's own, or the locker service for how it was handed over. Absent on waybills booked before it was kept. */
   service?: { code: string; name: string };
+  /** Dropped at a locker by the shop, or collected by the courier. Absent on waybills booked before drop-offs: collected. */
+  handover?: Handover;
+  /** The code TCG gave for dropping the parcel at a locker, when its booking reply carried one. */
+  dropOffPin?: string;
   /** What staff chose beyond the boxes, as booked. */
   options?: ShipmentOptions;
   /** What the courier charged the shop, cents VAT inclusive, as it reported on booking. */
@@ -326,17 +417,21 @@ const LEFT_SHOP = new Set([
   "damaged",
   "floor-check",
   "delivered",
+  "collected-from-locker",
   "returned-to-sender",
   "undeliverable",
 ]);
 
 export const hasLeftShop = (status: string | undefined) => status !== undefined && LEFT_SHOP.has(status);
 
+/** The recipient has the parcel: delivered at the door, or collected from the locker (`collected-from-locker`, TCG's last status for a locker delivery). */
+export const isDelivered = (status: string | undefined) => status === "delivered" || status === "collected-from-locker";
+
 /** "out-for-delivery" as "Out for delivery": a courier status as staff read it. */
 export const statusText = (status: string) => (status.charAt(0).toUpperCase() + status.slice(1)).replace(/-/g, " ");
 
 /** Statuses after which nothing more happens to a waybill. */
-export const FINAL_STATUSES = new Set(["delivered", "cancelled", "returned-to-sender", "undeliverable", "failed", "approval-rejected", "payment-failed", "quote-expired"]);
+export const FINAL_STATUSES = new Set(["delivered", "collected-from-locker", "cancelled", "returned-to-sender", "undeliverable", "failed", "approval-rejected", "payment-failed", "quote-expired"]);
 
 /**
  * The final statuses of a waybill that ended with no parcel on the road
@@ -349,7 +444,8 @@ export const ENDED: Record<string, ShipmentState> = { cancelled: "cancelled", fa
 /**
  * The parcel's own troubles, in the customer's words: what they're told,
  * and what marks their tracking as a problem. Each is also flagged for the
- * shop (`PROBLEMS` in shipments.ts, which adds the account's own troubles).
+ * shop (`PROBLEMS` in shipments.ts, which adds the account's own troubles),
+ * except the passing ones (`PASSING_TROUBLE`).
  */
 export const COURIER_TROUBLE: Record<string, string> = {
   "collection-exception": "The courier had a problem collecting it from the shop. The shop is sorting it out.",
@@ -365,6 +461,14 @@ export const COURIER_TROUBLE: Record<string, string> = {
   "returned-to-sender": "The courier couldn’t deliver it and is returning it to the shop. The shop will be in touch.",
   undeliverable: "The courier couldn’t deliver it. The shop will be in touch.",
 };
+
+/**
+ * Troubles the courier usually gets past on its next try (a missed delivery,
+ * a hold, a query). They are never flagged, since a flag would outlive them:
+ * the dashboard's Needs doing shows them from the waybill's live status, and
+ * they drop off once a later status (delivered, say) replaces them.
+ */
+export const PASSING_TROUBLE = new Set(["collection-exception", "collection-failed-attempt", "delivery-exception", "delivery-failed-attempt", "on-hold", "under-query", "return-to-hub"]);
 
 /** Where a booked parcel is, in the customer's words: plain, and promising nothing the courier hasn't said. */
 export function trackingWords(status: string | undefined): string {
@@ -426,6 +530,9 @@ export type Checkout = {
   /** For Onsite: the payment's identifier and PayFast's script, or null when it could not be had. */
   onsite: { uuid: string; engine: string } | null;
 };
+
+/** A Courier Guy pickup point's id, as TCG lists it: "CG653", "RVM00523". */
+export const LOCKER_ID = /^[A-Z]{1,4}\d{1,7}$/;
 
 /** "EPG-7K2QX9", as the photo step makes it. */
 export const REF = /^EPG-[A-Z0-9]{6}$/;
@@ -538,7 +645,7 @@ export function readOrderInput(x: unknown): OrderInput | null {
     ref?: unknown;
     key?: unknown;
     contact?: unknown;
-    fulfilment?: { method?: unknown; address?: unknown; recipient?: unknown; service?: unknown; insure?: unknown };
+    fulfilment?: { method?: unknown; to?: unknown; address?: unknown; locker?: unknown; recipient?: unknown; service?: unknown; insure?: unknown };
     lines?: unknown;
     shownTotal?: unknown;
     code?: unknown;
@@ -549,13 +656,19 @@ export function readOrderInput(x: unknown): OrderInput | null {
   const lines = o.lines.map(readLine);
   if (!contact || !lines.every(Boolean)) return null;
   let fulfilment: FulfilmentInput;
-  if (o.fulfilment?.method === "collect") fulfilment = { method: "collect" };
-  else {
-    const address = o.fulfilment?.method === "courier" ? readAddress(o.fulfilment.address) : null;
-    if (!address || typeof o.fulfilment?.service !== "string") return null;
-    const recipient = o.fulfilment.recipient == null ? null : readRecipient(o.fulfilment.recipient);
-    if (o.fulfilment.recipient != null && !recipient) return null;
-    fulfilment = { method: "courier", address, recipient, service: o.fulfilment.service, insure: o.fulfilment.insure === true };
-  }
+  const f = o.fulfilment;
+  if (f?.method === "collect") fulfilment = { method: "collect" };
+  else if (f?.method === "courier") {
+    const recipient = f.recipient == null ? null : readRecipient(f.recipient);
+    if (f.recipient != null && !recipient) return null;
+    if (f.to === "locker") {
+      if (typeof f.locker !== "string" || !LOCKER_ID.test(f.locker)) return null;
+      fulfilment = { method: "courier", to: "locker", locker: f.locker, recipient };
+    } else {
+      const address = readAddress(f.address);
+      if (!address || typeof f.service !== "string") return null;
+      fulfilment = { method: "courier", address, recipient, service: f.service, insure: f.insure === true };
+    }
+  } else return null;
   return { ref: o.ref, key: o.key, contact, fulfilment, lines: lines as LineInput[], shownTotal: o.shownTotal, code: typeof o.code === "string" && o.code.length <= 40 ? o.code : null, accepted: typeof o.accepted === "string" ? o.accepted : "" };
 }

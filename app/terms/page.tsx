@@ -25,7 +25,12 @@ export const metadata: Metadata = {
  *
  * Where the document and the code differ, this page says what the code does:
  * collection is by the code the ready email carries (`collectCode`), not the
- * order number. Every other operational fact here is what the code does:
+ * order number. Delivery to a Courier Guy locker (added 1 December 2026, in
+ * the definitions, 6.1–6.4, Risk, Courier delivery and Delayed deliveries,
+ * with no clause renumbered) is the code's: a locker chosen at checkout
+ * (`quoteLocker`), sent with no transit cover since TCG's lockers take none,
+ * and the shop's choice of dropping a parcel at a locker or having it
+ * collected (`Handover`). Every other operational fact here is what the code does:
  * prices checked again at Pay (`placeOrder`), the R5 floor (`MIN_PAYMENT`), an
  * order paid only on PayFast's verified notice, the courier's cover
  * (`lib/checkout/courier.ts`), and refunds through PayFast to what was paid
@@ -236,8 +241,8 @@ const SECTIONS: LegalSection[] = [
         <p>
           “Business Day” excludes Saturdays, Sundays and South African public holidays. “Customer” means a purchaser or proposed purchaser. “Goods” means items we
           supply. “Order” means a request to buy Goods. “Order Confirmation” means our written acceptance of a paid order. “Personalised Goods” means goods genuinely made
-          to your specifications or clearly personalised (including prints made from your photographs or words). “Delivery” means delivery to the agreed address or
-          collection at the shop. “Price” means the total disclosed before payment, including any applicable VAT and delivery charge. “Defective” and statutory rights
+          to your specifications or clearly personalised (including prints made from your photographs or words). “Delivery” means delivery to the agreed address, delivery to
+          the Courier Guy locker chosen at checkout, or collection at the shop. “Price” means the total disclosed before payment, including any applicable VAT and delivery charge. “Defective” and statutory rights
           have the meanings applicable under the CPA.
         </p>
         <p>“Company” means {COMPANY}.</p>
@@ -346,12 +351,14 @@ const SECTIONS: LegalSection[] = [
     body: (
       <>
         <Clause n="6.1–6.3">
-          Choose available courier delivery or free collection from our {SHOP.town} shop. Delivery charges and available services are shown before payment. If no
-          courier service is available for your address, arrange collection or another delivery address.
+          Choose available courier delivery to an address or to a Courier Guy locker, or free collection from our {SHOP.town} shop. Delivery charges and available
+          services are shown before payment. If no courier service is available for your address or chosen locker, arrange collection, another delivery address or another
+          locker. We decide how a parcel is handed to The Courier Guy (dropped by us at one of their lockers, or collected from our shop); that choice never changes the
+          price you paid or the delivery you chose.
         </Clause>
         <Clause n="6.4">
-          Delivery occurs when the goods are physically delivered to the agreed address or handed to you or your authorised collection representative. We remain
-          responsible for delivery obligations imposed by law.
+          Delivery occurs when the goods are physically delivered to the agreed address, placed in the Courier Guy locker chosen at checkout ready for the recipient to
+          collect, or handed to you or your authorised collection representative. We remain responsible for delivery obligations imposed by law.
         </Clause>
         <Clause n="6.5">
           We will inform you of material delays and comply with statutory cancellation rights. Courier estimates are not promises of a particular arrival date unless
@@ -366,9 +373,10 @@ const SECTIONS: LegalSection[] = [
     body: (
       <>
         <p>
-          Risk ordinarily passes when the goods are delivered to the agreed address or collected by you or an authorised person. If delivery fails because the address is
-          incorrect or the recipient unreasonably fails to accept a proper attempted delivery, we may recover reasonable, evidenced additional costs of storage, return or
-          redelivery where lawful, but risk does not automatically pass merely because delivery was delayed. Statutory rules for returned goods prevail.
+          Risk ordinarily passes when the goods are delivered to the agreed address, placed in the chosen locker ready for collection, or collected by you or an authorised
+          person. If delivery fails because the address or recipient details are incorrect, the recipient unreasonably fails to accept a proper attempted delivery, or a
+          locker parcel is not collected within the time The Courier Guy allows, we may recover reasonable, evidenced additional costs of storage, return or redelivery
+          where lawful, but risk does not automatically pass merely because delivery was delayed. Statutory rules for returned goods prevail.
         </p>
         <p>
           For valid cooling-off returns, risk and the direct return shipping cost are yours unless law requires otherwise. For qualifying defective or incorrectly
@@ -566,8 +574,8 @@ const SECTIONS: LegalSection[] = [
     body: (
       <>
         <p>
-          Courier estimates begin after collection from our shop and are not guaranteed arrival dates unless expressly confirmed. Give a correct address, recipient name
-          and phone number. Where a failed attempt is attributable to incorrect details or unreasonable non-acceptance, reasonable additional courier charges may be passed
+          Courier estimates begin once the parcel leaves our shop and are not guaranteed arrival dates unless expressly confirmed. Give a correct address or locker,
+          recipient name and mobile number. Where a failed attempt is attributable to incorrect details or unreasonable non-acceptance, reasonable additional courier charges may be passed
           on where lawful.
         </p>
         <p>
@@ -577,6 +585,13 @@ const SECTIONS: LegalSection[] = [
         <p>
           We are responsible for the goods until delivery or authorised collection to the extent required by law. Please report damage promptly, within 48 hours, and
           photograph the parcel and packaging to assist an investigation. That request is not a deadline for statutory claims.
+        </p>
+        <h3>Delivery to a locker</h3>
+        <p>
+          Checkout offers a Courier Guy locker only for an order that fits one. The recipient&rsquo;s mobile number given at checkout is the one The Courier Guy has for the
+          locker delivery, so give a mobile that can receive messages. Collect the parcel within the time The Courier Guy allows; if it is not collected, we will contact
+          you about what happens next. The Courier Guy offers no transit cover for locker parcels, so none is charged; this does not reduce our responsibility
+          for the goods until delivery. Economy delivery to an address may likewise travel through a locker without transit cover, on the same terms.
         </p>
       </>
     ),
@@ -608,7 +623,7 @@ const SECTIONS: LegalSection[] = [
           accordance with the law and actual order performance.
         </p>
         <p>
-          Where a courier cannot serve the address, contact us to discuss another address or collection. For late orders, see{" "}
+          Where a courier cannot serve the address or locker, contact us to discuss another address, another locker or collection. For late orders, see{" "}
           <a className="inline-link" href="#cancellations">
             Terms of sale clause 10.5
           </a>

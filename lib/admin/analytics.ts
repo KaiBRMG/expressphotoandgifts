@@ -4,7 +4,7 @@ import { countingSince, funnelDays } from "@/lib/analytics";
 import { getCategories, getProducts } from "@/lib/catalog/queries";
 import { wrapTotal } from "@/lib/catalog/wrap";
 import { orders } from "@/lib/checkout/orders";
-import type { Order, Refund } from "@/lib/checkout/order";
+import { destinationProvince, isDelivered, type Order, type Refund } from "@/lib/checkout/order";
 import { courierReady } from "@/lib/checkout/courier";
 import { payfastReady } from "@/lib/checkout/payfast";
 import { db } from "@/lib/firebase";
@@ -366,7 +366,10 @@ export async function monthReport(month: string): Promise<Report> {
   /* ---- Customers ---- */
 
   const provinces = new Map<string, number>();
-  for (const o of paid) if (o.fulfilment.method === "courier" && o.fulfilment.address.province) provinces.set(o.fulfilment.address.province, (provinces.get(o.fulfilment.address.province) ?? 0) + 1);
+  for (const o of paid) {
+    const province = o.fulfilment.method === "courier" ? destinationProvince(o.fulfilment) : "";
+    if (province) provinces.set(province, (provinces.get(province) ?? 0) + 1);
+  }
   const customers: Customers = {
     people: new Set(paid.map((o) => plain(o.contact.email))).size,
     returning,
@@ -383,7 +386,7 @@ export async function monthReport(month: string): Promise<Report> {
     ready: spans((o) => hoursBetween(o.paidAt!, o.stagedAt?.ready)),
     collected: doneBy("collect"),
     sent: doneBy("courier"),
-    delivered: spans((o) => hoursBetween(o.paidAt!, o.shipment?.events?.find((e) => e.status === "delivered")?.at)),
+    delivered: spans((o) => hoursBetween(o.paidAt!, o.shipment?.events?.find((e) => isDelivered(e.status))?.at)),
   };
 
   return { month, today, revenue, sales, funnel, customers, turnaround };

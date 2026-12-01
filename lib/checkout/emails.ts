@@ -6,9 +6,9 @@ import { cartSavings } from "@/lib/catalog/campaigns";
 import { photoCount, rands, signedRands } from "@/lib/catalog/listing";
 import { noteLabel, wrapDetail, wrapTotal } from "@/lib/catalog/wrap";
 import { escapeHtml as esc, sendEmail, type Mail } from "@/lib/email";
-import { addressLine, deliveryLabel, deliveryPrice } from "./details";
+import { deliveryLabel, deliveryPrice } from "./details";
 import { refundLineWhat } from "./refunds";
-import { fileCount, lineWhat, receiptPath, refundedOf, type EmailSent, type Order, type OrderLine } from "./order";
+import { destinationLine, fileCount, lineWhat, receiptPath, refundedOf, type EmailSent, type Order, type OrderLine } from "./order";
 import { button, C, figure, heading, help, link, panel, para, rule, shell, subheading } from "@/lib/emailLayout";
 import { orderRecipients, shopContact } from "@/lib/settings";
 import { siteUrl } from "./site";
@@ -53,7 +53,8 @@ const fulfilmentText = (o: Order) => {
   const f = o.fulfilment;
   if (f.method === "collect") return "Collect from the shop";
   const cover = f.service.cover ? `, insured to ${rands(f.service.cover)}` : "";
-  return `Courier, ${f.service.name}${cover}, to ${deliverTo(o)}, ${addressLine(f.address)}, ${f.address.province}${f.address.notes ? ` (${f.address.notes})` : ""}`;
+  const notes = f.to !== "locker" && f.address.notes ? ` (${f.address.notes})` : "";
+  return `Courier, ${f.service.name}${cover}, to ${deliverTo(o)}, ${destinationLine(f)}${notes}`;
 };
 
 /** The order's lines and sums, the same in the shop's and the customer's emails. */
@@ -146,7 +147,7 @@ function customerEmail(o: Order, reach: ShopContact): Mail {
   const whereText =
     f.method === "collect"
       ? [`Collect it from ${SHOP.name}, ${SHOP.street}, ${SHOP.town}, ${SHOP.postcode}, once it’s ready.`, ...hoursText()]
-      : [`It goes to The Courier Guy (${f.service.name}) once it’s made, to:`, `${deliverTo(o)}, ${addressLine(f.address)}, ${f.address.province}`];
+      : [`It goes to The Courier Guy (${f.service.name}) once it’s made, to:`, `${deliverTo(o)}, ${destinationLine(f)}`];
   const contact = questions(o, reach);
   return {
     to: o.contact.email,
@@ -165,7 +166,7 @@ function customerEmail(o: Order, reach: ShopContact): Mail {
         panel(
           collect
             ? fact("The shop", shopAddress()) + `<p style="margin:12px 0 0;font:400 16px/1.55 Arial,Helvetica,sans-serif">${hoursHtml()}</p>`
-            : fact(`The Courier Guy, ${f.method === "courier" ? f.service.name : ""}`, [deliverTo(o), f.method === "courier" ? `${addressLine(f.address)}, ${f.address.province}` : ""].filter(Boolean)),
+            : fact(`The Courier Guy, ${f.method === "courier" ? f.service.name : ""}`, [deliverTo(o), f.method === "courier" ? destinationLine(f) : ""].filter(Boolean)),
         ),
         button(receipt, "Track my order"),
         help(reach, o.ref),
@@ -186,16 +187,21 @@ function shippedEmail(o: Order, reach: ShopContact): Mail {
   const f = o.fulfilment;
   const tracking = o.shipment?.tracking ?? "";
   const receipt = receiptUrl(o);
+  const has = o.shipment?.handover === "dropoff" ? "has it" : "has collected it";
+  // A locker delivery: The Courier Guy emails how to collect it to the buyer's email, which a gift's waybill carries beside the recipient's name and mobile.
+  const who =
+    f.method !== "courier"
+      ? ""
+      : f.to === "locker"
+        ? f.recipient
+          ? `The Courier Guy emails you how to collect it from the locker, to pass on to ${f.recipient.name}, and has their mobile, ${f.recipient.phone}.`
+          : `The Courier Guy emails you how to collect it from the locker, and has your mobile, ${o.contact.phone}.`
+        : f.recipient
+          ? `The Courier Guy will SMS ${f.recipient.name} on ${f.recipient.phone} about the delivery, and the driver will call them.`
+          : `The Courier Guy will SMS and email you about the delivery, and the driver will call you on ${o.contact.phone}.`;
   const lines =
     f.method === "courier"
-      ? [
-          `Your order ${o.ref} has left the shop. The Courier Guy (${f.service.name}) has collected it.`,
-          `Tracking number: ${tracking}`,
-          f.recipient
-            ? `The Courier Guy will SMS ${f.recipient.name} on ${f.recipient.phone} about the delivery, and the driver will call them.`
-            : `The Courier Guy will SMS and email you about the delivery, and the driver will call you on ${o.contact.phone}.`,
-          `Going to: ${addressLine(f.address)}, ${f.address.province}`,
-        ]
+      ? [`Your order ${o.ref} has left the shop. The Courier Guy (${f.service.name}) ${has}.`, `Tracking number: ${tracking}`, who, `Going to: ${destinationLine(f)}`]
       : [];
   const contact = questions(o, reach);
   return {
@@ -206,18 +212,12 @@ function shippedEmail(o: Order, reach: ShopContact): Mail {
     html: shell({
       base: site(),
       contact: reach,
-      preheader: `Collected by The Courier Guy. Tracking number ${tracking}.`,
+      preheader: `With The Courier Guy. Tracking number ${tracking}.`,
       body: [
         heading(`It’s on its way, ${o.contact.firstName}`),
-        para(`Your order <strong>${esc(o.ref)}</strong> has left the shop. The Courier Guy${f.method === "courier" ? ` (${esc(f.service.name)})` : ""} has collected it.`, { html: true }),
+        para(`Your order <strong>${esc(o.ref)}</strong> has left the shop. The Courier Guy${f.method === "courier" ? ` (${esc(f.service.name)})` : ""} ${has}.`, { html: true }),
         panel(figure("Tracking number", tracking)),
-        f.method === "courier"
-          ? para(
-              f.recipient
-                ? `The Courier Guy will SMS ${f.recipient.name} on ${f.recipient.phone} about the delivery, and the driver will call them.`
-                : `The Courier Guy will SMS and email you about the delivery, and the driver will call you on ${o.contact.phone}.`,
-            ) + panel(fact("Going to", [deliverTo(o), `${addressLine(f.address)}, ${f.address.province}`]))
-          : "",
+        f.method === "courier" ? para(who) + panel(fact("Going to", [deliverTo(o), destinationLine(f)])) : "",
         button(receipt, "Track my order"),
         help(reach, o.ref),
       ].join(""),

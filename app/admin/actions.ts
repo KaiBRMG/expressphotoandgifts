@@ -281,16 +281,16 @@ export async function bookShipmentAction(ref: string, which: Direction, parcels:
   return shipments.bookShipment(String(ref), "return", parcels, options, service, admin.email);
 }
 
-/** Saves the parcels a courier order was packed into and marks it ready to send. */
-export async function packOrderAction(ref: string, parcels: unknown) {
+/** Saves the parcels a courier order was packed into, and how it goes to the courier (`dropoff` at a locker, or `collect`), and marks it ready to send. */
+export async function packOrderAction(ref: string, parcels: unknown, handover: unknown) {
   const admin = await requireAdmin();
-  return shipments.packOrder(String(ref), parcels, admin.email);
+  return shipments.packOrder(String(ref), parcels, handover, admin.email);
 }
 
-/** The Dashboard's Book courier collection: the orders its dialog listed, with the collection day and hours. */
-export async function bookCollectionAction(refs: unknown, window: unknown) {
+/** The Dashboard's bookings: the orders its dialog listed, as locker drop-offs (`dropoff`) or one courier collection (`collect`) with its day and hours. */
+export async function bookCollectionAction(refs: unknown, window: unknown, mode: unknown) {
   const admin = await requireAdmin();
-  return shipments.bookCollection(refs, window, admin.email);
+  return shipments.bookCollection(refs, window, mode, admin.email);
 }
 
 export async function lookUpShipmentAction(ref: string, which: Direction) {

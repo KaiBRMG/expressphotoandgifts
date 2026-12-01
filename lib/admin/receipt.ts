@@ -11,7 +11,7 @@ import { photoCount, rands, signedRands } from "@/lib/catalog/listing";
 import { noteLabel, wrapDetail, wrapTotal } from "@/lib/catalog/wrap";
 import { orderWhat } from "@/lib/catalog/purchase";
 import { deliveryLabel, deliveryPrice } from "@/lib/checkout/details";
-import { fileCount, refundedOf, stageLabel, statusText, type Order, type OrderLine } from "@/lib/checkout/order";
+import { fileCount, lockerWhere, refundedOf, stageLabel, statusText, type Order, type OrderLine } from "@/lib/checkout/order";
 
 /* A4 in points. */
 const W = 595.28;
@@ -261,10 +261,14 @@ export async function receiptPdf(o: Order): Promise<Uint8Array> {
           rows(
             [f.recipient?.name || name, T.strong],
             !!f.recipient && [`${f.recipient.phone}, receiving it as a gift`, T.body],
-            [f.address.street, T.body],
-            [[f.address.suburb, f.address.city].filter(Boolean).join(", "), T.body],
-            [`${f.address.province} ${f.address.code}`, T.body],
-            !!f.address.notes && [`Courier notes: ${f.address.notes}`, T.small],
+            ...(f.to === "locker"
+              ? rows([`Courier Guy locker ${f.locker.id}, ${f.locker.name}`, T.body], [lockerWhere(f.locker), T.body], [f.locker.province, T.body])
+              : rows(
+                  [f.address.street, T.body],
+                  [[f.address.suburb, f.address.city].filter(Boolean).join(", "), T.body],
+                  [`${f.address.province} ${f.address.code}`, T.body],
+                  !!f.address.notes && [`Courier notes: ${f.address.notes}`, T.small],
+                )),
             [`The Courier Guy, ${f.service.name}${f.service.cover ? `, insured for ${rands(f.service.cover)}` : ""}`, T.small],
             !!ship?.tracking && [`Waybill ${ship.tracking}${ship.status ? `, ${statusText(ship.status).toLowerCase()}` : ""}`, T.small],
           ),

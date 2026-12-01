@@ -34,39 +34,56 @@ function groups(booked: Awaiting[], today: string) {
 
 /** What the card says first: whether a courier is coming, in one line and its detail. `tone` colours the mark: calm is blue, `bad` is red. */
 function status(desk: CourierDesk, configured: boolean, today: string): { lead: string; detail: ReactNode; tone: "calm" | "bad" } {
-  const { booked, ready, making } = desk;
+  const { ready, drop, making } = desk;
+  // Collections first: the courier coming is the one with a time. Drop-offs wait on the shop.
+  const booked = desk.booked.filter((b) => !b.dropoff);
+  const dropping = desk.booked.filter((b) => b.dropoff);
   if (!configured) return { lead: "The Courier Guy isn’t set up", detail: "Ask whoever set up the site to add its Courier Guy key, then reload this page, and you can book collections here. It is a one-time job.", tone: "bad" };
 
+  const late = booked.filter((b) => b.late);
+  if (late.length) {
+    return {
+      lead: "The courier is overdue",
+      detail: `${plural(late.length, "order", "orders")} booked for ${whenText(late[0], today)} ${late.length === 1 ? "hasn’t" : "haven’t"} been collected. Call The Courier Guy.`,
+      tone: "bad",
+    };
+  }
+  const trouble = desk.booked.filter((b) => b.status && b.status in COURIER_TROUBLE);
+  if (trouble.length) {
+    return {
+      lead: "The courier hit a problem",
+      detail: `${statusText(trouble[0].status!)}${trouble.length > 1 ? ` and ${plural(trouble.length - 1, "other", "others")}` : ""}. It is under Needs doing until the courier moves it on.`,
+      tone: "bad",
+    };
+  }
   if (booked.length) {
-    const late = booked.filter((b) => b.late);
-    if (late.length) {
-      return {
-        lead: "The courier is overdue",
-        detail: `${plural(late.length, "order", "orders")} booked for ${whenText(late[0], today)} ${late.length === 1 ? "hasn’t" : "haven’t"} been collected. Call The Courier Guy.`,
-        tone: "bad",
-      };
-    }
-    const trouble = booked.filter((b) => b.status && b.status in COURIER_TROUBLE);
-    if (trouble.length) {
-      return {
-        lead: "The courier hit a problem",
-        detail: `${statusText(trouble[0].status!)}${trouble.length > 1 ? ` and ${plural(trouble.length - 1, "other", "others")}` : ""}. It is flagged on the order, with the next step.`,
-        tone: "bad",
-      };
-    }
     const g = groups(booked, today);
     const assigned = booked.some((b) => b.status === "collection-assigned");
     return {
       lead: assigned ? "A driver is assigned" : "A courier is booked",
-      detail: g.map((x) => `Collecting ${x.when}: ${plural(x.parcels, "parcel", "parcels")} from ${plural(x.orders, "order", "orders")}.`).join(" "),
+      detail: [
+        ...g.map((x) => `Collecting ${x.when}: ${plural(x.parcels, "parcel", "parcels")} from ${plural(x.orders, "order", "orders")}.`),
+        ...(dropping.length ? [`${plural(dropping.length, "order", "orders")} also to drop at a locker.`] : []),
+      ].join(" "),
       tone: "calm",
     };
   }
-  if (ready.length) {
-    const parcels = ready.reduce((n, o) => n + o.parcels, 0);
+  if (dropping.length) {
+    const parcels = dropping.reduce((n, o) => n + o.parcels, 0);
     return {
-      lead: "No courier is booked",
-      detail: `${plural(ready.length, "order is", "orders are")} packed and waiting (${plural(parcels, "parcel", "parcels")}).${making ? ` ${plural(making, "order is", "orders are")} still being made.` : ""} Book a collection when there are enough.`,
+      lead: "Parcels to drop at a locker",
+      detail: `${plural(parcels, "parcel", "parcels")} from ${plural(dropping.length, "order", "orders")} booked. Print their stickers and drop them at any Courier Guy locker.`,
+      tone: "calm",
+    };
+  }
+  if (ready.length || drop.length) {
+    const waiting = [
+      drop.length ? `${plural(drop.length, "order", "orders")} to drop at a locker` : null,
+      ready.length ? `${plural(ready.length, "order", "orders")} for the courier to collect` : null,
+    ].filter(Boolean);
+    return {
+      lead: "Packed, not booked",
+      detail: `${waiting.join(" and ")}.${making ? ` ${plural(making, "order is", "orders are")} still being made.` : ""} Book them when there are enough.`,
       tone: "calm",
     };
   }
@@ -85,9 +102,17 @@ function status(desk: CourierDesk, configured: boolean, today: string): { lead: 
  */
 export function CourierCard({ desk, configured, live, shop, now }: { desk: CourierDesk; configured: boolean; live: boolean; shop: { address: string; phone: string }; now: string }) {
   const today = shopDate(Date.parse(now));
-  const { ready, unpacked, booked } = desk;
+  const { ready, drop, unpacked, booked } = desk;
   const s = status(desk, configured, today);
   const read = booked.flatMap((b) => (b.checkedAt ? [b.checkedAt] : [])).sort().at(-1);
+  // A booking only where it has orders, drop-offs (the shop's usual way) first, and the first leads; with none, the drop-off button and what it waits for.
+  const bookings = [
+    { mode: "dropoff" as const, ready: drop },
+    { mode: "collect" as const, ready },
+  ];
+  const withOrders = bookings.filter((m) => m.ready.length > 0);
+  // A drop-off's code is what staff need at the locker: the list is open while one waits to be dropped.
+  const anyDropping = booked.some((b) => b.dropoff);
 
   return (
     <section className="widget" aria-labelledby="courier-title">
@@ -109,7 +134,7 @@ export function CourierCard({ desk, configured, live, shop, now }: { desk: Couri
       {booked.length || unpacked.length ? (
         <ul className="hidden__list">
           {booked.length ? (
-            <GlanceRow href="/admin/orders?stage=ready" icon={null} title="Waiting for the courier" text="Booked, not yet collected" end={booked.length} open={booked.length === 1 ? " order" : " orders"} />
+            <GlanceRow href="/admin/orders?stage=ready" icon={null} title="Waiting for the courier" text="Booked, not yet with the courier" end={booked.length} open={booked.length === 1 ? " order" : " orders"} />
           ) : null}
           {unpacked.length ? (
             <GlanceRow
@@ -131,10 +156,12 @@ export function CourierCard({ desk, configured, live, shop, now }: { desk: Couri
         </p>
       ) : null}
 
-      <BookCollection ready={ready} unpacked={unpacked} configured={configured} shop={shop} />
+      {(withOrders.length ? withOrders : bookings.slice(0, 1)).map((m, i) => (
+        <BookCollection key={m.mode} mode={m.mode} primary={i === 0} ready={m.ready} unpacked={unpacked} configured={configured} shop={shop} />
+      ))}
 
       {booked.length ? (
-        <details className="courier__labels">
+        <details className="courier__labels" open={anyDropping || undefined}>
           <summary>Waybills and stickers to print ({booked.length})</summary>
           <ul className="courier__list">
             {booked.map((b) => (
@@ -142,7 +169,13 @@ export function CourierCard({ desk, configured, live, shop, now }: { desk: Couri
                 <span className="courier__who">
                   <span>{b.name}</span>
                   <span className="courier__track">
-                    <span className="mono">{b.tracking}</span> · {b.status ? statusText(b.status) : "Waiting for the courier"}
+                    <span className="mono">{b.tracking}</span> · {b.status ? statusText(b.status) : b.dropoff ? "To drop at a locker" : "Waiting for the courier"}
+                    {b.pin ? (
+                      <>
+                        {" "}
+                        · drop-off code <span className="mono">{b.pin}</span>
+                      </>
+                    ) : null}
                   </span>
                 </span>
                 <span className="courier__links">

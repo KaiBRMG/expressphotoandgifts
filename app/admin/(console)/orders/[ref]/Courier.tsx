@@ -1,7 +1,7 @@
 import { rands } from "@/lib/catalog/listing";
 import { parcelText, quotedParcels, type Boxes } from "@/lib/checkout/boxes";
 import type { Direction } from "@/lib/checkout/courier";
-import { hasLeftShop, SHIPMENT_STATES, statusText, type Order, type Shipment } from "@/lib/checkout/order";
+import { HANDOVER_TEXT, handoverOf, hasLeftShop, isDelivered, SHIPMENT_STATES, statusText, type Order, type Shipment } from "@/lib/checkout/order";
 import { Printer } from "@/app/site/icons";
 import { at } from "../../../when";
 import { BookReturn, ProofOfDelivery, ShipmentControls } from "./CourierActions";
@@ -24,7 +24,7 @@ const day = (date: string) => new Date(`${date}T12:00:00+02:00`).toLocaleDateStr
 export function Courier({ order: o, boxes }: { order: Order; boxes: Boxes }) {
   const f = o.fulfilment;
   if (f.method !== "courier") return null;
-  const delivered = o.shipment?.state === "booked" && o.shipment.status === "delivered";
+  const delivered = o.shipment?.state === "booked" && isDelivered(o.shipment.status);
 
   return (
     <div className="otab">
@@ -34,7 +34,7 @@ export function Courier({ order: o, boxes }: { order: Order; boxes: Boxes }) {
         <p className="osec__soft">
           No waybill yet.{" "}
           {o.packed
-            ? `Packed in ${o.packed.parcels.map((p) => parcelText(boxes, p)).join("; ")}. It is booked from the Dashboard with the other orders that are ready.`
+            ? `Packed in ${o.packed.parcels.map((p) => parcelText(boxes, p)).join("; ")}, ${HANDOVER_TEXT[handoverOf(o.packed)]}. It is booked from the Dashboard with the other orders that are ready.`
             : "Pack it and mark it ready, and it is booked from the Dashboard with the other orders that are ready."}
         </p>
       )}
@@ -65,7 +65,7 @@ function Waybill({ o, boxes, which }: { o: Order; boxes: Boxes; which: Direction
         </p>
       ) : null}
 
-      {open && which === "return" ? <BookReturn ref_={o.ref} parcels={parcels} boxes={boxes} /> : null}
+      {open && which === "return" ? <BookReturn ref_={o.ref} parcels={parcels} boxes={boxes} fromLocker={f.to === "locker"} /> : null}
 
       {s?.state === "booked" && s.tracking ? <Booked o={o} s={s} boxes={boxes} which={which} /> : null}
     </>
@@ -73,8 +73,8 @@ function Waybill({ o, boxes, which }: { o: Order; boxes: Boxes; which: Direction
 }
 
 function Booked({ o, s, boxes, which }: { o: Order; s: Shipment; boxes: Boxes; which: Direction }) {
-  const delivered = s.status === "delivered";
-  const confirmed = delivered ? s.events?.find((e) => e.status === "delivered" && CONFIRMED[e.message]) : undefined;
+  const delivered = isDelivered(s.status);
+  const confirmed = delivered ? s.events?.find((e) => isDelivered(e.status) && CONFIRMED[e.message]) : undefined;
   const opts = s.options;
   const collection = [opts?.collectionDate ? `from ${day(opts.collectionDate)}` : null, opts?.after || opts?.before ? `${opts.after ?? "any time"} to ${opts.before ?? "any time"}` : null]
     .filter(Boolean)
@@ -88,10 +88,22 @@ function Booked({ o, s, boxes, which }: { o: Order; s: Shipment; boxes: Boxes; w
           <dt>Waybill</dt>
           <dd className="mono">{s.tracking}</dd>
         </div>
-        {which === "return" && s.service ? (
+        {s.service ? (
           <div>
             <dt>Service</dt>
             <dd>{s.service.name}</dd>
+          </div>
+        ) : null}
+        {which === "out" && s.handover ? (
+          <div>
+            <dt>To the courier</dt>
+            <dd>{s.handover === "dropoff" ? "Dropped by the shop at a locker" : "Collected from the shop"}</dd>
+          </div>
+        ) : null}
+        {s.dropOffPin ? (
+          <div>
+            <dt>Drop-off code</dt>
+            <dd className="mono">{s.dropOffPin}</dd>
           </div>
         ) : null}
         <div>

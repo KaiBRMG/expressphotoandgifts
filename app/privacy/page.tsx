@@ -176,7 +176,7 @@ const SECTIONS: LegalSection[] = [
         <p>For purchases and service requests, we may collect the information needed to produce, communicate about and deliver the order, including:</p>
         <ul>
           <li>your name, email and mobile number;</li>
-          <li>delivery address, instructions and recipient details where relevant;</li>
+          <li>delivery address or the Courier Guy locker you choose, instructions and recipient details where relevant;</li>
           <li>uploaded photographs, custom text and order notes;</li>
           <li>communications by email, phone, WhatsApp or in person;</li>
           <li>products ordered, discounts, payment confirmations, refunds, courier events and the version of terms accepted;</li>
@@ -188,6 +188,10 @@ const SECTIONS: LegalSection[] = [
           Our website and hosting services receive technical information such as IP address, browser/device type, page requests and referral information. We use it for
           site operation, security and abuse prevention. We do not ordinarily attach raw IP addresses to customer orders. Hosting-service logs may be retained under the
           provider’s applicable arrangements.
+        </p>
+        <p>
+          If you press “Use my location” when choosing a locker, your browser asks before sharing your location. We send it, rounded to about 100 metres, to The Courier
+          Guy only to find lockers near you, and do not store it.
         </p>
         <p>
           We do not use third-party website analytics services. Internal product, cart, checkout and unsuccessful-search counters are used for business statistics. They
@@ -281,7 +285,8 @@ const SECTIONS: LegalSection[] = [
             than full card credentials.
           </li>
           <li>
-            <strong>The Courier Guy via Shiplogic</strong> (South Africa): quotations, dispatch and tracking, using delivery details and recipient contact information.
+            <strong>The Courier Guy via Shiplogic</strong> (South Africa): quotations, dispatch, locker searches and tracking, using delivery details (an address or the locker you chose), recipient contact information, your email on a locker delivery (The Courier Guy emails how to collect it),
+            and for a locker search, the place you typed or the location you chose to share.
           </li>
           <li>
             <strong>Google Firebase</strong> (database in South Africa): orders, accounts and saved customer information are stored in Google Cloud’s Johannesburg region.

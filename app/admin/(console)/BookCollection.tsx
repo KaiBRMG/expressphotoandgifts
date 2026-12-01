@@ -5,24 +5,47 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { Button, Modal, Select, TextInput } from "@mantine/core";
 import type { Waiting } from "@/lib/admin/dashboard";
-import { COLLECTION_MAX } from "@/lib/checkout/order";
+import { COLLECTION_MAX, type Handover } from "@/lib/checkout/order";
 import { plural } from "@/lib/catalog/listing";
 import type { CollectionLine } from "@/lib/checkout/shipments";
 import { bookCollectionAction } from "@/app/admin/actions";
-import { Alert, Check, Printer, Truck } from "@/app/site/icons";
+import { Alert, Check, Locker, Printer, Truck } from "@/app/site/icons";
 import { TIMES, shopDay } from "./orders/[ref]/CourierActions";
 
 type Done = { lines: CollectionLine[] } | { error: string };
 
+/** Each booking's words: its button, its dialog's title. */
+const MODE = {
+  dropoff: { title: "Book locker drop-offs", icon: Locker },
+  collect: { title: "Book courier collection", icon: Truck },
+} as const;
+
 /**
- * The dashboard's Book courier collection. The dialog lists exactly the
- * orders that will be booked (the list as it stood when it opened, which is
- * also what the server is told, so an order that became ready meanwhile waits
- * for the next one), asks for the collection day and hours, and then books
- * them together: one waybill each, one collection window for all. It ends on
- * what came of every order, with the waybills to print.
+ * The dashboard's two bookings: locker drop-offs (`dropoff`, the shop's
+ * usual way, on TCG's cheaper locker rates) and a courier collection
+ * (`collect`). The dialog lists exactly the orders that will be booked (the
+ * list as it stood when it opened, which is also what the server is told, so
+ * an order that became ready meanwhile waits for the next one), asks a
+ * collection for its day and hours, and then books them together: one
+ * waybill each. It ends on what came of every order, with the waybills to
+ * print.
  */
-export function BookCollection({ ready, unpacked, configured, shop }: { ready: Waiting[]; unpacked: { ref: string; name: string }[]; configured: boolean; shop: { address: string; phone: string } }) {
+export function BookCollection({
+  mode,
+  primary,
+  ready,
+  unpacked,
+  configured,
+  shop,
+}: {
+  mode: Handover;
+  /** The card's leading booking: filled, where the others are plain. */
+  primary: boolean;
+  ready: Waiting[];
+  unpacked: { ref: string; name: string }[];
+  configured: boolean;
+  shop: { address: string; phone: string };
+}) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [open, setOpen] = useState(false);
@@ -36,6 +59,7 @@ export function BookCollection({ ready, unpacked, configured, shop }: { ready: W
   const parcels = list.reduce((n, o) => n + o.parcels, 0);
   const named = new Map(list.map((o) => [o.ref, o]));
   const why = !configured ? "The Courier Guy isn’t set up." : ready.length === 0 ? "Pack an order and mark it ready to send, and it can be booked here." : null;
+  const { title, icon: Icon } = MODE[mode];
 
   const show = () => {
     setList(ready.slice(0, COLLECTION_MAX));
@@ -47,6 +71,7 @@ export function BookCollection({ ready, unpacked, configured, shop }: { ready: W
       const r = await bookCollectionAction(
         list.map((o) => o.ref),
         { collectionDate: date || null, after, before },
+        mode,
       ).catch((): Done => ({ error: "That didn’t reach the server. Some orders may have been booked. Close this and reload the dashboard to see which before booking again." }));
       setDone("error" in r ? { error: r.error } : { lines: r.lines });
       router.refresh();
@@ -54,12 +79,12 @@ export function BookCollection({ ready, unpacked, configured, shop }: { ready: W
 
   return (
     <div className="courier__act">
-      <Button size="md" leftSection={<Truck size={20} />} onClick={show} disabled={!!why} fullWidth>
-        Book courier collection
+      <Button size="md" variant={primary ? "filled" : "default"} leftSection={<Icon size={20} />} onClick={show} disabled={!!why} fullWidth>
+        {title}
       </Button>
       {why ? <p className="courier__why">{why}</p> : null}
 
-      <Modal opened={open} onClose={() => !pending && setOpen(false)} title="Book courier collection" centered radius="lg" size="lg" closeOnClickOutside={!pending} closeOnEscape={!pending}>
+      <Modal opened={open} onClose={() => !pending && setOpen(false)} title={title} centered radius="lg" size="lg" closeOnClickOutside={!pending} closeOnEscape={!pending}>
         {done ? (
           <Result done={done} named={named} onClose={() => setOpen(false)} />
         ) : (
@@ -107,28 +132,36 @@ export function BookCollection({ ready, unpacked, configured, shop }: { ready: W
               </p>
             ) : null}
 
-            <fieldset className="cbook__when">
-              <legend className="osec__sub">Collection</legend>
-              <div className="row">
-                <TextInput
-                  type="date"
-                  label="Collect from"
-                  description="Blank: the next round (same day before 15:00)"
-                  min={limits.min}
-                  max={limits.max}
-                  value={date}
-                  onChange={(e) => setDate(e.currentTarget.value)}
-                  disabled={pending}
-                />
-                <Select label="Between" placeholder="Any time" data={TIMES} value={after} onChange={setAfter} clearable disabled={pending} />
-                <Select label="And" placeholder="Any time" data={TIMES.filter((t) => !after || t > after)} value={before} onChange={setBefore} clearable disabled={pending} />
-              </div>
-            </fieldset>
+            {mode === "collect" ? (
+              <fieldset className="cbook__when">
+                <legend className="osec__sub">Collection</legend>
+                <div className="row">
+                  <TextInput
+                    type="date"
+                    label="Collect from"
+                    description="Blank: the next round (same day before 15:00)"
+                    min={limits.min}
+                    max={limits.max}
+                    value={date}
+                    onChange={(e) => setDate(e.currentTarget.value)}
+                    disabled={pending}
+                  />
+                  <Select label="Between" placeholder="Any time" data={TIMES} value={after} onChange={setAfter} clearable disabled={pending} />
+                  <Select label="And" placeholder="Any time" data={TIMES.filter((t) => !after || t > after)} value={before} onChange={setBefore} clearable disabled={pending} />
+                </div>
+              </fieldset>
+            ) : null}
 
-            <p className="hint">
-              The driver collects from {shop.address} and will call {shop.phone}. Every order gets its own waybill, all with this one collection. Customers are emailed once the courier has
-              collected, not now.
-            </p>
+            {mode === "collect" ? (
+              <p className="hint">
+                The driver collects from {shop.address} and will call {shop.phone}. Every order gets its own waybill, all with this one collection. Customers are emailed once the courier has
+                collected, not now.
+              </p>
+            ) : (
+              <p className="hint">
+                Every order gets its own waybill. Print each one&rsquo;s stickers, then drop the parcels at any Courier Guy locker. Customers are emailed once the courier has them, not now.
+              </p>
+            )}
 
             <div className="confirm__actions">
               <Button variant="subtle" onClick={() => setOpen(false)} disabled={pending}>

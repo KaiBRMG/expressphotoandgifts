@@ -40,8 +40,8 @@ type Load = { parts: { unit: Unit; n: number }[]; weight: number };
 
 const EMPTY: Load = { parts: [], weight: 0 };
 
-/** Sides longest first. */
-const sidesOf = (s: Pick<Size, "length" | "width" | "height">): Sides => [s.length, s.width, s.height].sort((a, b) => b - a) as Sides;
+/** Sides longest first: a size turned whichever way it fits best. */
+export const sidesOf = (s: Pick<Size, "length" | "width" | "height">): Sides => [s.length, s.width, s.height].sort((a, b) => b - a) as Sides;
 /** Up to 10 g, as the courier reads a weight. */
 const kg = (n: number) => Math.ceil(n * 100 - 1e-9) / 100;
 

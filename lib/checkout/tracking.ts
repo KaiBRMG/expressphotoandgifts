@@ -1,5 +1,5 @@
 import { fromShopTime, SHOP_TZ } from "@/lib/shopTime";
-import { COURIER_TROUBLE, FINAL_STATUSES, hasLeftShop, refundedOf, statusText, trackingWords, type Order, type TrackingEvent } from "./order";
+import { COURIER_TROUBLE, FINAL_STATUSES, hasLeftShop, isDelivered, refundedOf, statusText, trackingWords, type Order, type TrackingEvent } from "./order";
 
 /**
  * An order's progress as the customer follows it: the shop's own stages
@@ -93,6 +93,13 @@ const COURIER_HEADLINE: Record<string, string> = {
   delivered: "Delivered.",
 };
 
+/** A locker order's words where they differ: it waits in the locker, and ends collected from it. */
+const LOCKER_HEADLINE: Record<string, string> = {
+  ...COURIER_HEADLINE,
+  out: "Ready to collect at the locker.",
+  delivered: "Collected from the locker.",
+};
+
 export function trackOrder(o: Order): Tracking | null {
   if (o.status !== "paid") return null;
   const stage = o.stage ?? "new";
@@ -124,8 +131,12 @@ export function trackOrder(o: Order): Tracking | null {
   const status = s?.status;
   const events = s?.events ?? [];
   const left = hasLeftShop(status);
-  const delivered = status === "delivered";
-  const out = delivered || status === "out-for-delivery";
+  const locker = o.fulfilment.to === "locker";
+  const dropoff = s?.handover === "dropoff";
+  const delivered = isDelivered(status);
+  // A locker order's last leg is the locker: waiting in it, then collected from it.
+  const waiting = (x: string) => (locker ? x === "ready-for-pickup" : x === "out-for-delivery");
+  const out = delivered || (!!status && waiting(status));
   const problem = !!status && status in COURIER_TROUBLE;
 
   // Marked Sent by staff without a waybill here: it has left the shop, with nothing to follow.
@@ -139,10 +150,17 @@ export function trackOrder(o: Order): Tracking | null {
         at: at.making,
         note: made ? "Made, and being packed for the courier. We’ll email you the tracking number once the courier has collected it." : "The shop is printing and making your order.",
       },
-      { key: "booked", label: "Packed and booked", at: s?.at, note: "Booked with The Courier Guy. Waiting for them to collect it from the shop." },
-      { key: "collected", label: "With The Courier Guy", at: firstAt(events, hasLeftShop) ?? (sentByHand ? at.done : undefined), note: "On its way to you." },
-      { key: "out", label: "Out for delivery", at: firstAt(events, (x) => x === "out-for-delivery"), note: "With the courier’s driver." },
-      { key: "delivered", label: "Delivered", at: firstAt(events, (x) => x === "delivered") },
+      {
+        key: "booked",
+        label: "Packed and booked",
+        at: s?.at,
+        note: dropoff ? "Booked with The Courier Guy. The shop is taking it to one of their lockers for them." : "Booked with The Courier Guy. Waiting for them to collect it from the shop.",
+      },
+      { key: "collected", label: "With The Courier Guy", at: firstAt(events, hasLeftShop) ?? (sentByHand ? at.done : undefined), note: locker ? "On its way to the locker." : "On its way to you." },
+      locker
+        ? { key: "out", label: "Ready at the locker", at: firstAt(events, waiting), note: "Waiting in the locker. The Courier Guy emails how to collect it." }
+        : { key: "out", label: "Out for delivery", at: firstAt(events, waiting), note: "With the courier’s driver." },
+      { key: "delivered", label: locker ? "Collected" : "Delivered", at: firstAt(events, isDelivered) },
     ],
     [true, making || !!s, !!s, left || sentByHand, out, delivered],
   );
@@ -154,7 +172,14 @@ export function trackOrder(o: Order): Tracking | null {
   }
 
   const now = current(steps);
-  const headline = problem ? trackingWords(status) : now === "making" && made ? "Made, and being packed for The Courier Guy." : COURIER_HEADLINE[now];
+  const words = locker ? LOCKER_HEADLINE : COURIER_HEADLINE;
+  const headline = problem
+    ? trackingWords(status)
+    : now === "making" && made
+      ? "Made, and being packed for The Courier Guy."
+      : now === "booked" && dropoff
+        ? "Packed and booked. The shop is taking it to a Courier Guy locker for the courier."
+        : words[now];
 
   return {
     steps,
