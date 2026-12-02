@@ -550,6 +550,21 @@
   color: var(--ink-soft);
 }
 
+/* Marketing email above the agreement: it opens the pair, and the agreement
+   follows without a rule of its own. */
+.check.comarketing {
+  max-width: 62ch;
+  margin-top: 1.4rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--rule-paper);
+}
+
+.comarketing + .check.coagree {
+  margin-top: 0.4rem;
+  padding-top: 0;
+  border-top: 0;
+}
+
 /* The blockers under Pay link here: clear of the sticky header when it lands. */
 .check.coagree input {
   margin-top: 0.1rem;

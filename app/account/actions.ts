@@ -11,6 +11,7 @@ import {
   replaceDetails,
   savedDetails,
   sendPasswordReset,
+  marketingOn,
   setMarketing,
   signIn,
   startEmailCheck,
@@ -35,11 +36,12 @@ export type AccountState = { error?: string; notice?: string } | null;
 const NEEDS_BOTH = { error: "Enter your email and password." };
 
 /** Signs in from checkout and hands back the saved details to fill the form with. */
-export async function signInForCheckout(email: string, password: string): Promise<{ error: string } | { details: SavedDetails | null; email: string }> {
+export async function signInForCheckout(email: string, password: string): Promise<{ error: string } | { details: SavedDetails | null; email: string; marketing: boolean }> {
   if (!isEmail(email) || !password) return NEEDS_BOTH;
   const customer = await signIn(email.trim(), password);
   if ("error" in customer) return customer;
-  return { details: await savedDetails(customer.uid), email: customer.email };
+  const [details, marketing] = await Promise.all([savedDetails(customer.uid), marketingOn(customer.uid)]);
+  return { details, email: customer.email, marketing };
 }
 
 /** The account page's sign-in form. */

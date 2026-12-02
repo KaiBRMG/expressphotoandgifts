@@ -1,8 +1,9 @@
 "use server";
 
 import { headers } from "next/headers";
+import { after } from "next/server";
 
-import { createAccount, currentCustomer, detailsFrom } from "@/lib/account/auth";
+import { createAccount, currentCustomer, detailsFrom, setMarketing } from "@/lib/account/auth";
 import { priceDeals, type LiveCampaign } from "@/lib/catalog/campaigns";
 import { codeDeal, dealsWithCode } from "@/lib/campaignCodes";
 import { getLiveDeals } from "@/lib/campaigns";
@@ -17,6 +18,7 @@ import { priceOrder, reportPaid, startAttempt } from "@/lib/checkout/orders";
 import { payfastReady, startPayment } from "@/lib/checkout/payfast";
 import { POLICIES_VERSION } from "@/lib/legal";
 import { callerIp, rateLimit } from "@/lib/rateLimit";
+import { requestSubscription } from "@/lib/subscribers";
 
 /**
  * The details step's two calls to the server. Each is a public endpoint and
@@ -46,6 +48,30 @@ const quoteAllowed = rateLimit(40, 10 * 60 * 1000);
  * one is hopeless; this keeps the guesses from costing the shop reads.
  */
 const codeAllowed = rateLimit(15, 10 * 60 * 1000);
+
+/**
+ * Each tick of marketing email by someone with no account emails their address
+ * a link to confirm, so one address gets this many in an hour: Pay pressed
+ * again after a closed window, never a way to fill someone's inbox.
+ */
+const confirmAllowed = rateLimit(3, 60 * 60 * 1000);
+
+/**
+ * The marketing tick at checkout, for someone whose account doesn't already
+ * have it made as they pay. Signed in, the session proves the address, so the
+ * account's choice is switched on (source `checkout`). With no account, the
+ * address is unproven, so it is asked to confirm by emailed link like the
+ * footer's sign-up (`requestSubscription`): ticking never subscribes someone
+ * else's address. Never holds up or fails the payment.
+ */
+async function agreeToMarketing(uid: string | null, email: string): Promise<void> {
+  try {
+    if (uid) await setMarketing(uid, true, "checkout");
+    else if (confirmAllowed(email)) await requestSubscription(email);
+  } catch (e) {
+    console.error("Marketing tick not recorded", e);
+  }
+}
 
 export type CodeResult = { ok: true; code: string; deal: LiveCampaign } | { ok: false; error: string };
 
@@ -156,7 +182,11 @@ export type PlaceResult =
  *
  * A `password` means the customer ticked "Save my details": their account is
  * made (and they are signed in) before the order is saved, so the order
- * carries it. `marketing` is the optional second tick beside the password.
+ * carries it. `marketing` is the optional tick above the terms, asked only of
+ * someone with no account or an account that has it off: an account made now
+ * records it with the account, a signed-in customer's choice is switched on,
+ * and an address with no account is emailed a link to confirm. It is acted on
+ * only once the order is saved and the payment started.
  * The password goes to Firebase only, never into the order. If
  * the account can't be made, nothing is saved and the customer is told why.
  * A customer already signed in (say, paying again after closing PayFast)
@@ -188,6 +218,7 @@ export async function placeOrder(raw: unknown, onsite: boolean, password?: unkno
   }
 
   let uid = customer?.uid ?? null;
+  let accountMade = false;
   if (!uid && typeof password === "string" && password) {
     // The order's own tick (checked above) is the agreement to the policies; the marketing tick beside the password is the separate one.
     const made = await createAccount(priced.order.contact.email, password, detailsFrom(priced.order), { policies: input.accepted, marketing: marketing === true });
@@ -196,6 +227,7 @@ export async function placeOrder(raw: unknown, onsite: boolean, password?: unkno
       return { ok: false, error: `${made.error} ${next}`, field: "password" };
     }
     uid = made.uid;
+    accountMade = true;
   }
 
   const started = await startAttempt(priced.order, uid, input.key, POLICIES_VERSION);
@@ -206,6 +238,9 @@ export async function placeOrder(raw: unknown, onsite: boolean, password?: unkno
   }
   if (!started.ok && started.reason === "too-many") return { ok: false, error: "This order has been tried too many times. Call the shop and we’ll sort it out." };
   if (!started.ok) return { ok: false, error: "This order number belongs to another order. Call the shop and we’ll sort it out." };
+
+  // Their account has it already when made just now; otherwise after the response, so the mail never delays payment.
+  if (marketing === true && !accountMade) after(() => agreeToMarketing(uid, priced.order.contact.email.trim().toLowerCase()));
 
   const checkout = await startPayment(started.attempt, started.order.token, onsite);
   if (!checkout) return { ok: false, error: PAYMENT_OFF };

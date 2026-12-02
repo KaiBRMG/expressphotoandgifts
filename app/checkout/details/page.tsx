@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 
-import { currentCustomer, savedDetails } from "@/lib/account/auth";
+import { currentCustomer, marketingOn, savedDetails } from "@/lib/account/auth";
 import { buildNeeds } from "@/lib/catalog/checkout";
 import { getProducts } from "@/lib/catalog/queries";
 import { courierReady, courierSandbox } from "@/lib/checkout/courier";
@@ -21,11 +21,11 @@ export const metadata: Metadata = {
  */
 export default async function DetailsPage({ searchParams }: PageProps<"/checkout/details">) {
   const [{ cancelled }, products, customer] = await Promise.all([searchParams, getProducts(), currentCustomer()]);
-  const saved = customer ? await savedDetails(customer.uid) : null;
+  const [saved, marketing] = customer ? await Promise.all([savedDetails(customer.uid), marketingOn(customer.uid)]) : [null, false];
   return (
     <DetailsStep
       needs={buildNeeds(products)}
-      account={customer ? { email: customer.email, saved } : null}
+      account={customer ? { email: customer.email, saved, marketing } : null}
       courier={courierReady()}
       payments={payfastReady()}
       onsite={payfastOnsite()}

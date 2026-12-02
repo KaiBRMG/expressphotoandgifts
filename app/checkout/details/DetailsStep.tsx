@@ -91,7 +91,8 @@ type LockerQuoteState = Asked<LockerQuote>;
  */
 type Props = {
   needs: Needs;
-  account: { email: string; saved: SavedDetails | null } | null;
+  /** `marketing`: whether the account already agrees to marketing email, which the tick above the terms is then not asked of. */
+  account: { email: string; saved: SavedDetails | null; marketing: boolean } | null;
   courier: boolean;
   payments: boolean;
   onsite: boolean;
@@ -138,7 +139,7 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
   const [paidAlready, setPaidAlready] = useState(false);
   // "Save my details": an account made as they pay. The password is never kept on this device.
   const [saveAccount, setSaveAccount] = useState(false);
-  // The account's second tick, apart from the terms (the order's own tick at the end agrees to those): marketing email, optional and never remembered on the device.
+  // Marketing email, apart from the terms: optional, asked only of someone with no account or an account that has it off, and never remembered on the device.
   const [marketing, setMarketing] = useState(false);
   // The slip's breakdown, docked on a phone: closed until asked for.
   const [breakdown, setBreakdown] = useState(false);
@@ -316,7 +317,7 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
       code: code?.code ?? null,
       accepted: agreed ? POLICIES_VERSION : "",
     };
-    const placed = await placeOrder(input, onsite && window.location.protocol === "https:", makingAccount ? password : undefined, makingAccount ? marketing : undefined).catch(() => null);
+    const placed = await placeOrder(input, onsite && window.location.protocol === "https:", makingAccount ? password : undefined, marketing).catch(() => null);
     if (!placed) {
       setBusy(false);
       setError("We couldn’t reach the shop’s server. Check your connection and try again.");
@@ -348,7 +349,7 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
     }
     // Their account is made and they're signed in; paying again won't make another.
     if (makingAccount) {
-      setAccount({ email: contact.email.trim().toLowerCase(), saved: null });
+      setAccount({ email: contact.email.trim().toLowerCase(), saved: null, marketing: false });
       setPassword("");
     }
     const outcome = await pay(placed.checkout);
@@ -455,8 +456,8 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
             </h2>
             <AccountBar
               account={account}
-              onSignedIn={(email, details) => {
-                setAccount({ email, saved: details });
+              onSignedIn={(email, details, agrees) => {
+                setAccount({ email, saved: details, marketing: agrees });
                 // What the customer has already typed stands; the account fills the gaps.
                 setContact((c) => merge(EMPTY_CONTACT, c, details?.contact, { email }));
                 if (details?.address) setAddress((a) => merge(EMPTY_ADDRESS, a, details.address));
@@ -539,17 +540,7 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
                 Save my details for next time
               </label>
             )}
-            {makingAccount ? (
-              <>
-                <label className="check agrees__row">
-                  <input id="account-marketing" type="checkbox" checked={marketing} onChange={(e) => setMarketing(e.target.checked)} />
-                  <span>
-                    Email me specials and campaigns. <span className="agrees__soft">Optional: you can switch it off at any time, and order emails always come.</span>
-                  </span>
-                </label>
-                <p className="receipt__soft">Saving your details means you agree to the Terms &amp; Conditions and Privacy Policy, which you tick under your order below.</p>
-              </>
-            ) : null}
+            {makingAccount ? <p className="receipt__soft">Saving your details means you agree to the Terms &amp; Conditions and Privacy Policy, which you tick under your order below.</p> : null}
           </section>
 
           <section className="costep" aria-labelledby="co-way">
@@ -744,6 +735,18 @@ function Details({ needs, account: initialAccount, courier, payments, onsite, sa
             <CodeBox applied={code} saved={codeSaved} />
             {/* The agreement, at the end of the review it covers. Its links open
                 beside checkout, so reading them never loses the form. */}
+            {account?.marketing ? null : (
+              <label className="check agrees__row comarketing">
+                <input id="co-marketing" type="checkbox" checked={marketing} onChange={(e) => setMarketing(e.target.checked)} />
+                <span>
+                  Email me specials and campaigns.{" "}
+                  <span className="agrees__soft">
+                    Optional: you can switch it off at any time, and order emails always come.
+                    {account || makingAccount ? "" : " We’ll email you a link to confirm."}
+                  </span>
+                </span>
+              </label>
+            )}
             <label className="check coagree">
               <input id="co-agree" type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
               <span>
@@ -1034,7 +1037,7 @@ function AccountBar({
   onSignedOut,
 }: {
   account: { email: string } | null;
-  onSignedIn: (email: string, details: SavedDetails | null) => void;
+  onSignedIn: (email: string, details: SavedDetails | null, marketing: boolean) => void;
   onSignedOut: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -1078,7 +1081,7 @@ function AccountBar({
     const r = await signInForCheckout(email, password).catch(() => ({ error: "Signing in didn’t work. Check your connection." }));
     setBusy(false);
     if ("error" in r) setError(r.error);
-    else onSignedIn(r.email, r.details);
+    else onSignedIn(r.email, r.details, r.marketing);
   };
 
   // Not a nested form: the page is one form, so Enter here signs in rather than paying.

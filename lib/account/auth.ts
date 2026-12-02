@@ -133,8 +133,8 @@ export async function accountUid(email: string): Promise<string | null> {
   }
 }
 
-/** Where a customer can change their mind about marketing email: the footer's sign-up, the box ticked when they made their account, their account page, or the unsubscribe link in an email. */
-export type ConsentSource = "footer" | "account" | "email" | "signup";
+/** Where a customer can change their mind about marketing email: the footer's sign-up, the box ticked when they made their account, the box at checkout, their account page, or the unsubscribe link in an email. */
+export type ConsentSource = "footer" | "account" | "email" | "signup" | "checkout";
 
 /** One change of mind about marketing email: when, which way, and where it was made. */
 export type ConsentChange = { at: string; optedIn: boolean; source: ConsentSource };
