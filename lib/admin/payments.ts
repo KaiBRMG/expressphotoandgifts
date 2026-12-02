@@ -194,6 +194,20 @@ export async function lastCheck(): Promise<CheckRecord | null> {
   return snap.exists ? (snap.data() as CheckRecord) : null;
 }
 
+/**
+ * TEMPORARY. PayFast's firewall refused every transaction-history request (an
+ * HTML 403 on `/transactions/history`, nothing the shop sends), so the Payments
+ * page shows a notice until the daily check first reads the history again. The
+ * cron's first success writes `meta/payfastHistoryRestored`, and the notice
+ * stays gone for good, whatever a later check does. Once PayFast has fixed it,
+ * delete this, `HistoryNotice` and its use on the Payments page.
+ */
+const restoredDoc = () => db().collection("meta").doc("payfastHistoryRestored");
+
+export async function historyNoticeOpen(): Promise<boolean> {
+  return !(await restoredDoc().get()).exists;
+}
+
 /** How far back the daily check looks at least: long enough for a notice PayFast retried for days, or a weekend nobody checked. */
 const CHECK_DAYS = 7;
 
@@ -228,6 +242,7 @@ export async function runCheck(by: string, window?: { from: string; to: string }
     record = { at, by, ...range, covered, ok: true, payments: ledger.payments.count, exceptions: ledger.exceptions };
   } else record = { at, by, ...range, ...(last?.covered ? { covered: last.covered } : {}), ok: false, error: history.message };
   await checkDoc().set(record);
+  if (record.ok && by === "daily check") await restoredDoc().set({ at: record.at }, { merge: true });
   return record;
 }
 

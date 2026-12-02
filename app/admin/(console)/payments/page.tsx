@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { requireAdmin } from "@/lib/admin/auth";
 import Link from "next/link";
-import { canReview, lastCheck, monthLedger, parseMonth, thisMonth, type CheckRecord, type Ledger, type LedgerRow, type Match, type Review, type Unrecorded } from "@/lib/admin/payments";
+import { canReview, historyNoticeOpen, lastCheck, monthLedger, parseMonth, thisMonth, type CheckRecord, type Ledger, type LedgerRow, type Match, type Review, type Unrecorded } from "@/lib/admin/payments";
 import { rands, signedRands } from "@/lib/catalog/listing";
 import { payfastSandbox } from "@/lib/checkout/payfast";
 import { payfastStatus } from "@/lib/checkout/payfastApi";
@@ -10,6 +10,7 @@ import { Alert, Check } from "@/app/site/icons";
 import { at, short, whenInline } from "../../when";
 import { Tip } from "../../Tip";
 import { MonthNav, monthName } from "../MonthNav";
+import { HistoryNotice } from "./HistoryNotice";
 import { PayfastStatusNotice } from "../PayfastStatusNotice";
 import { CheckNow } from "./CheckNow";
 import { ReviewPayment } from "./ReviewPayment";
@@ -64,7 +65,7 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/admin/p
   await requireAdmin();
   const current = thisMonth();
   const month = parseMonth((await searchParams).month) ?? current;
-  const [read, check, status] = await Promise.all([monthLedger(month), lastCheck(), payfastStatus()]);
+  const [read, check, status, historyBlocked] = await Promise.all([monthLedger(month), lastCheck(), payfastStatus(), historyNoticeOpen()]);
   const now = new Date().toISOString();
   const ledger = read.ok ? read.data : null;
 
@@ -82,6 +83,7 @@ export default async function PaymentsPage({ searchParams }: PageProps<"/admin/p
       </header>
 
       <PayfastStatusNotice status={status} />
+      {historyBlocked ? <HistoryNotice /> : null}
 
       <MonthNav base="/admin/payments" month={month} current={current}>
         {payfastSandbox() ? <span className="pay__sandbox">Sandbox</span> : null}
